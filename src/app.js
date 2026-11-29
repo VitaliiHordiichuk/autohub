@@ -1,4 +1,5 @@
 import express from "express";
+import { adminArrivalsRouter } from "./routes/admin-arrivals.routes.js";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 
@@ -240,6 +241,7 @@ app.use("/api/admin/search-analytics", adminSearchAnalyticsRouter);
 app.use("/api/admin/article-numbers", adminArticleNumberRouter);
 app.use("/api/admin/employees", adminEmployeeRouter);
 app.use("/api/admin/product-images", adminProductImageRouter);
+app.use("/api/admin/arrivals", adminArrivalsRouter);
 app.use("/api/admin/catalog", adminCatalogCategoryRouter);
 app.use("/api/admin/vin-vehicle-brands",adminVinBrandRouter);
 app.use("/api/admin/vin-settings",adminVinSettingsRouter);

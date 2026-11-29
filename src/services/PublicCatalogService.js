@@ -388,7 +388,7 @@ export const PublicCatalogService = {
     const normalizedSort = isNewArrivals ? "default" : catalogSort(sort);
     const discountPercent = Number(pricingContext?.discountPercent) || 0;
     const isVip = pricingContext?.isVip === true;
-    const orderSql = isNewArrivals ? "p.created_at DESC, p.id DESC" : ({
+    const orderSql = isNewArrivals ? "arrival.published_at DESC, p.id DESC" : ({
       default: `CASE WHEN filtered.has_available_offer THEN 0 ELSE 1 END,
         CASE WHEN EXISTS (SELECT 1 FROM product_images pi_order WHERE pi_order.product_id=p.id) THEN 0 ELSE 1 END,
         filtered.display_name, p.article`,
@@ -401,13 +401,12 @@ export const PublicCatalogService = {
           SELECT product.id AS product_id
           FROM products product
           WHERE product.is_active = TRUE AND $1::integer IS NULL
-            ${isNewArrivals ? `AND product.created_at IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM product_images arrival_image
-              WHERE arrival_image.product_id = product.id
-                AND NULLIF(BTRIM(arrival_image.url), '') IS NOT NULL
-                AND arrival_image.url !~* '/api/products/[^/?#]+/placeholder([?#]|$)'
-            )` : ""}
+            ${isNewArrivals ? `AND EXISTS (
+              SELECT 1 FROM product_arrival_state arrival
+              WHERE arrival.product_id=product.id AND arrival.in_stock=TRUE
+                AND arrival.published_at>CURRENT_TIMESTAMP-INTERVAL '14 days'
+                AND arrival.published_at<=CURRENT_TIMESTAMP
+            ) AND maka_arrival_has_photo(product.id)` : ""}
         )`
       : isDirection
       ? `category_scope AS (
@@ -631,7 +630,7 @@ export const PublicCatalogService = {
     const [productResult, childrenResult] = await Promise.all([
       db.query(`${filteredProductsSql}
       SELECT p.id, p.article, p.article_normalized,
-             ${isNewArrivals ? "p.created_at," : ""}
+             ${isNewArrivals ? "arrival.received_at AS arrival_received_at, arrival.published_at AS arrival_published_at," : ""}
              filtered.display_name AS name,
              filtered.name_provider,
              COUNT(*) OVER()::integer AS filtered_count,
@@ -653,6 +652,7 @@ export const PublicCatalogService = {
              ) AS image_variants
       FROM filtered_products filtered
       JOIN products p ON p.id=filtered.id
+      ${isNewArrivals ? "JOIN product_arrival_state arrival ON arrival.product_id=p.id" : ""}
       LEFT JOIN brands b ON b.id = p.brand_id
       LEFT JOIN part_manufacturers pm ON pm.id = p.manufacturer_id
       ORDER BY ${orderSql}
@@ -846,10 +846,10 @@ export const PublicCatalogService = {
       const publicOffers = isNewArrivals
         ? eligiblePublicOffers(offers).filter((offer) => offer.sourceType === "OWN_STOCK")
         : offers;
-      const { created_at: createdAt, ...publicProduct } = product;
+      const { arrival_received_at: receivedAt, arrival_published_at: publishedAt, ...publicProduct } = product;
       return {
         ...publicProduct,
-        ...(isNewArrivals ? { createdAt: new Date(createdAt).toISOString() } : {}),
+        ...(isNewArrivals ? { arrivedAt: new Date(receivedAt).toISOString(), publishedAt: new Date(publishedAt).toISOString() } : {}),
         name,
         image_url: image.imageUrl,
         image_urls: image.imageUrls,
@@ -901,8 +901,7 @@ export const PublicCatalogService = {
   },
 
   getNewArrivals(options = {}, db = pool) {
-    // Creation time is the first catalogue insertion, never a price/photo refresh.
-    // A database without products.created_at must fail rather than invent a date.
+    // A committed restock starts an arrival; photo publication starts its 14 days.
     return this.getCategoryProducts({ ...options, listing: "new-arrivals", directionSlug: null,
       subgroupSlug: null, availability: "available", sort: "default" }, db);
   },

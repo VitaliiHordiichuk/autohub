@@ -53,8 +53,8 @@ async function getGlobalProducts(req, res, newArrivals) {
     return res.json({ success: true, ...result });
   } catch (error) {
     console.error("Ошибка общего списка товаров:", error);
-    // Never substitute updated_at or an artificial date on an older schema.
-    const status = newArrivals && error?.code === "42703" ? 503 : 500;
+    // A missing arrivals migration must never invent stock/publication history.
+    const status = newArrivals && ["42703", "42P01", "42883"].includes(error?.code) ? 503 : 500;
     return res.status(status).json({ success: false, error: "Не вдалося завантажити товари" });
   }
 }
@@ -91,6 +91,7 @@ export async function getDirectionProducts(req, res) {
 }
 
 export async function getCategoryProducts(req, res) {
+  if (req.params.slug === "new-arrivals") return getCatalogNewArrivals(req, res);
   try {
     res.set("Cache-Control", "private, no-store");
     const [pricingContext, availabilityContext] = await Promise.all([

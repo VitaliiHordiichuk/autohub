@@ -649,6 +649,7 @@ export const AdminWarehouseOfferService = {
       );
 
     return transaction(async (db) => {
+      await db.query("SELECT set_config('maka.arrivals_source','MANUAL',true)");
       const warehouse =
         await requireWarehouse(
           normalizedWarehouseId,

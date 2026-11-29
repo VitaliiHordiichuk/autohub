@@ -74,19 +74,19 @@ test("global page uses one database scope, real customer-priced offer IDs and un
   }
 });
 
-test("new arrivals force creation order, real photos and available own stock, never updated dates or supplier orders", async t => {
+test("new arrivals force publication order, fourteen days, real photos and available own stock", async t => {
   t.mock.method(OfferService, "getOffersByProductIds", async () => new Map([[71, [
     { id: 701, sourceType: "OWN_STOCK", retailPrice: 1000, quantity: 3, isAvailable: true },
     { id: 702, sourceType: "SUPPLIER", retailPrice: 800, quantity: 2, isAvailable: true },
     { id: 703, sourceType: "OWN_STOCK", retailPrice: 900, quantity: 0, isAvailable: false, availabilityStatus: "RESERVED" },
   ]]]));
-  const db = database([product({ created_at: new Date("2026-11-28T08:30:00.000Z") })]);
+  const db = database([product({ arrival_received_at: new Date("2026-11-27T08:30:00.000Z"), arrival_published_at: new Date("2026-11-28T08:30:00.000Z") })]);
   const result = await PublicCatalogService.getNewArrivals({
     availability: "unavailable", sort: "price_asc", locale: "en",
   }, db);
-  assert.match(db.calls[0].sql, /ORDER BY p\.created_at DESC, p\.id DESC/);
-  assert.match(db.calls[0].sql, /product\.created_at IS NOT NULL/);
-  assert.match(db.calls[0].sql, /arrival_image\.url !~\*/);
+  assert.match(db.calls[0].sql, /ORDER BY arrival\.published_at DESC, p\.id DESC/);
+  assert.match(db.calls[0].sql, /arrival\.published_at>CURRENT_TIMESTAMP-INTERVAL '14 days'/);
+  assert.match(db.calls[0].sql, /maka_arrival_has_photo\(product.id\)/);
   assert.match(db.calls[0].sql, /WHEN UPPER\(BTRIM\(COALESCE\(s\.type, ''\)\)\) = 'PARTNER' THEN FALSE/);
   assert.match(db.calls[0].sql, /stock_reservations/);
   assert.doesNotMatch(db.calls[0].sql, /updated_at|special_order/);
@@ -94,8 +94,9 @@ test("new arrivals force creation order, real photos and available own stock, ne
   assert.equal(result.filters.availability, "available");
   assert.equal(result.filters.sort, "default");
   assert.equal(result.category.name, "New arrivals");
-  assert.equal(result.products[0].createdAt, "2026-11-28T08:30:00.000Z");
-  assert.equal("created_at" in result.products[0], false);
+  assert.equal(result.products[0].publishedAt, "2026-11-28T08:30:00.000Z");
+  assert.equal(result.products[0].arrivedAt, "2026-11-27T08:30:00.000Z");
+  assert.equal("arrival_published_at" in result.products[0], false);
   assert.deepEqual(result.products[0].offers.map(offer => offer.id), [701]);
 });
 
@@ -132,8 +133,8 @@ test("invalid and out-of-range pages cannot return a fabricated total", async t 
   assert.deepEqual(db.calls[1].values, db.calls[0].values.slice(0, 9));
 });
 
-test("missing creation column fails instead of falling back to ID or updated_at", async () => {
-  const missingColumn = Object.assign(new Error("column product.created_at does not exist"), { code: "42703" });
+test("missing arrivals migration fails instead of inventing stock history", async () => {
+  const missingColumn = Object.assign(new Error("relation product_arrival_state does not exist"), { code: "42P01" });
   let calls = 0;
   await assert.rejects(PublicCatalogService.getNewArrivals({}, {
     async query() { calls++; throw missingColumn; },

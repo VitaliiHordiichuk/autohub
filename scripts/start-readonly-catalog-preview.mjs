@@ -54,6 +54,7 @@ try {
   pool.options.options = process.env.PGOPTIONS;
   const state = await pool.query("SELECT current_setting('default_transaction_read_only') AS readonly");
   if (state.rows[0]?.readonly !== "on") throw new Error("Read-only mode required");
+  const arrivalSchema = await pool.query("SELECT to_regclass('public.product_arrival_state') IS NOT NULL AS ready");
   const { catalogRouter } = await import("../src/routes/catalog.routes.js");
   const { publicRecentlyViewedRouter } = await import("../src/routes/recently-viewed.routes.js");
   const { optionalAuthSilent } = await import("../src/middleware/auth.middleware.js");
@@ -173,6 +174,16 @@ try {
   app.get(["/api/search", "/api/search/product"], optionalAuthSilent, articleSearch);
   app.get("/api/search/text", optionalAuthSilent, textSearch);
   app.get("/api/homepage", optionalAuthSilent, homepage);
+  // Before migration 136 exists on production, preview must not fabricate
+  // arrival history or apply it there. The truthful baseline is an empty list.
+  if (!arrivalSchema.rows[0]?.ready) app.get(["/api/catalog/new-arrivals", "/api/catalog/categories/new-arrivals/products"], (req, res) => {
+    if (req.query.page && String(req.query.page) !== "1") return res.status(404).json({success:false});
+    const locale = localeOf(req.query.locale);
+    return res.json({ success:true, trackingReady:false,
+      category:{id:null,slug:"new-arrivals",name:({uk:"Нові надходження",ru:"Новые поступления",en:"New arrivals"})[locale],parent:null,children:[]},
+      products:[],pagination:{page:1,pageSize:24,total:0,pages:1},
+      filters:{query:"",availability:"available",minPrice:null,maxPrice:null,sort:"default"} });
+  });
   app.use("/api/products/recently-viewed", publicRecentlyViewedRouter);
   app.use("/api/catalog", catalogRouter);
   server = app.listen(apiPort, "127.0.0.1", () => console.log(`Read-only catalogue preview: http://127.0.0.1:${apiPort}`));
