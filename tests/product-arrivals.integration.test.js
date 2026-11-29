@@ -6,7 +6,9 @@ import pg from "pg";
 
 // Opt-in only: this test never uses DB_HOST, DB_NAME or production credentials.
 describe("committed product arrivals", { skip: process.env.MAKA_ARRIVALS_TEST_PORT !== "55449" }, () => {
-  const db = new pg.Pool({ host:"127.0.0.1", port:55449, database:"maka_arrivals_test", user:userInfo().username });
+  const db = new pg.Pool({ host:"127.0.0.1", port:55449, database:"maka_arrivals_test",
+    user:process.env.MAKA_ARRIVALS_TEST_USER || userInfo().username,
+    password:process.env.MAKA_ARRIVALS_TEST_PASSWORD });
   const state = async id => (await db.query("SELECT * FROM product_arrival_state WHERE product_id=$1", [id])).rows[0];
   const change = async (product, quantity, source = "IMPORT", warehouse = 1) => {
     const client = await db.connect();
