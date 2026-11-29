@@ -156,12 +156,27 @@ export const PublicCatalogService = {
     if (!isCustomerTaxonomyPublicEnabled()) return [];
     locale = publicLocale(locale);
     const tree = await this.getTree(locale, db);
-    const rootsBySlug = new Map(tree.map((root) => [root.slug, root]));
+    const rootsBySlug = new Map();
+    const index = category => { rootsBySlug.set(category.slug, category); category.children.forEach(index); };
+    tree.forEach(index);
     return CATALOG_DIRECTIONS.map((direction) => {
-      const roots = direction.roots.map((slug) => rootsBySlug.get(slug));
-      if (roots.some((root) => !root || root.isVirtual)) {
+      const sourceRoots = direction.roots.map((slug) => rootsBySlug.get(slug));
+      if (!direction.optionalRoots && sourceRoots.some((root) => !root || root.isVirtual)) {
         throw new Error(`Customer catalog direction has an unavailable root: ${direction.slug}`);
       }
+      const excluded = new Set(direction.excludeSubtrees || []);
+      const scopedSubgroupSlugs = [];
+      const prune = category => {
+        if (excluded.has(category.slug)) return null;
+        const children = category.children.map(prune).filter(Boolean);
+        const removed = category.children.reduce((sum, child) => sum + child.productCount, 0)
+          - children.reduce((sum, child) => sum + child.productCount, 0);
+        if (removed > 0) scopedSubgroupSlugs.push(category.slug);
+        return { ...category, children, productCount: category.productCount - removed,
+          name: excluded.size && category.slug === "body-glass"
+            ? ({ uk: "Кузов", ru: "Кузов", en: "Body" })[locale] : category.name };
+      };
+      const roots = sourceRoots.filter(root => root && !root.isVirtual).map(prune).filter(Boolean);
       const subgroups = [];
       const addSubgroups = (category, depth, rootSlug) => {
         subgroups.push({
@@ -178,11 +193,13 @@ export const PublicCatalogService = {
       return {
         slug: direction.slug,
         name: direction.names[locale],
-        rootSlugs: direction.roots,
+        rootSlugs: roots.map(root => root.slug),
         rootIds: roots.map((root) => root.id),
         // A product has at most one approved primary membership (DB unique index).
         productCount: roots.reduce((count, root) => count + root.productCount, 0),
         subgroups,
+        ...(direction.forceDirectionRoute ? { forceDirectionRoute: true } : {}),
+        ...(excluded.size ? { excludedSubtreeSlugs: [...excluded], scopedSubgroupSlugs } : {}),
         ...(direction.navigationGroups ? {
           navigationGroups: buildCatalogNavigationGroups(direction, roots, locale),
         } : {}),
@@ -318,6 +335,11 @@ export const PublicCatalogService = {
     const directionScopeIds = isDirection
       ? (navigationGroup ? navigationGroup.categoryIds : subgroup ? [subgroup.id] : direction.rootIds)
       : null;
+    // Slugs come only from the server's direction configuration, never a query.
+    const excludedDirectionSlugs = catalogDirection(directionSlug)?.excludeSubtrees || [];
+    const excludeFromDirection = alias => excludedDirectionSlugs.length
+      ? `AND ${alias ? `${alias}.` : ""}slug NOT IN (${excludedDirectionSlugs.map(slug => `'${slug.replaceAll("'", "''")}'`).join(",")})`
+      : "";
     const isVirtualOther = useCustomerTaxonomy && slug === OTHER_CATEGORY.slug;
     const categoryResult = isGlobalListing
       ? { rows: [{
@@ -460,10 +482,12 @@ export const PublicCatalogService = {
       ? `category_scope AS (
           SELECT id FROM customer_categories
           WHERE id = ANY($1::integer[]) AND status = 'ACTIVE' AND is_active = TRUE
+            ${excludeFromDirection("")}
           UNION ALL
           SELECT child.id FROM customer_categories child
           JOIN category_scope parent ON child.parent_id = parent.id
           WHERE child.status = 'ACTIVE' AND child.is_active = TRUE
+            ${excludeFromDirection("child")}
         ),
         category_product_ids AS MATERIALIZED (
           SELECT DISTINCT membership.product_id

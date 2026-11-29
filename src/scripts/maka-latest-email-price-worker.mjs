@@ -41,6 +41,9 @@ process.env.BACKGROUND_JOBS_ENABLED = "false";
 process.env.EMAIL_IMPORT_SCHEDULER_ENABLED = "false";
 
 const { pool } = await import("../config/db.js");
+// Use the same new-product classification as API uploads. An explicit false
+// setting still disables it; all env files have loaded before this default.
+process.env.CUSTOMER_TAXONOMY_IMPORT_ENABLED ??= "true";
 const { EmailImportRuleRepository } =
   await import("../repositories/EmailImportRuleRepository.js");
 const { EmailImportFileRepository } =

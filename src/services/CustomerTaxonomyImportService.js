@@ -1,4 +1,5 @@
 import { detectApprovedExactPartType } from "./CustomerProductTypeDetector.js";
+import { GLASS_CATEGORY_BY_TYPE } from "./MercedesGlassClassification.js";
 import { CustomerTaxonomyRepository } from "../repositories/CustomerTaxonomyRepository.js";
 import { CustomerTaxonomyAssignmentService } from "./CustomerTaxonomyAssignmentService.js";
 import { buildCustomerTaxonomyBatch2Coverage } from "./CustomerTaxonomyBatchPreviewService.js";
@@ -108,7 +109,7 @@ function safeTopLevelDisposition({
   const realReview = audited.filter(({ row }) => row.finalBucket === "REAL_REVIEW");
   const approvedType = detectApprovedExactPartType(product);
   const exactProposal = primaryProposal(resolution.proposals);
-  const approvedLeaf = { EXHAUST_SENSOR: "exhaust-sensors", ADBLUE_SCR_COMPONENT: "exhaust-adblue-scr", EXHAUST_ADBLUE_INJECTOR: "exhaust-adblue-scr", ENGINE_SENSOR: "engine-sensors", SUSPENSION_SUBFRAME_MOUNT: "suspension-subframes" }[approvedType];
+  const approvedLeaf = { ...GLASS_CATEGORY_BY_TYPE, EXHAUST_SENSOR: "exhaust-sensors", ADBLUE_SCR_COMPONENT: "exhaust-adblue-scr", EXHAUST_ADBLUE_INJECTOR: "exhaust-adblue-scr", ENGINE_SENSOR: "engine-sensors", SUSPENSION_SUBFRAME_MOUNT: "suspension-subframes" }[approvedType];
   // A newer explicit owner-approved rule can supersede historical review.
   // Arbitrary matching rules and generic EPC fallbacks cannot.
   const supersedesReview = approvedLeaf && exactProposal?.category.slug === approvedLeaf

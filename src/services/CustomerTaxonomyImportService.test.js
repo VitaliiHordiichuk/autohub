@@ -59,6 +59,10 @@ const categories = [
   { id: 900, slug: "exhaust", parentId: null, status: "ACTIVE", isActive: true },
   { id: 901, slug: "exhaust-adblue-scr", parentId: 900, status: "ACTIVE", isActive: true },
   { id: 902, slug: "exhaust-sensors", parentId: 900, status: "ACTIVE", isActive: true },
+  { id: 701, slug: "body-windshields", parentId: 700, status: "ACTIVE", isActive: true },
+  { id: 702, slug: "body-side-windows", parentId: 700, status: "ACTIVE", isActive: true },
+  { id: 703, slug: "body-rear-windows", parentId: 700, status: "ACTIVE", isActive: true },
+  { id: 704, slug: "body-roof-glass", parentId: 700, status: "ACTIVE", isActive: true },
   { id: 1000, slug: "suspension", parentId: null, status: "ACTIVE", isActive: true },
   { id: 1001, slug: "suspension-subframes", parentId: 1000, status: "ACTIVE", isActive: true },
 ];
@@ -247,6 +251,25 @@ async function classify(fixture) {
     repository: fixture.repository,
   });
 }
+
+test('future glass imports use number/name rules and remain idempotent; manual assignments survive',async()=>{
+ for(const [article,name,type,slug] of [
+  ['A9996709901','Скло лобове','GLASS_WINDSHIELD','body-windshields'],
+  ['A9997259910','Скло дверей','GLASS_SIDE_WINDOW','body-side-windows'],
+  ['A9996709980','Скло заднє','GLASS_REAR_WINDOW','body-rear-windows'],
+  ['A9997809921','Скло панорамного даху','GLASS_ROOF_PANEL','body-roof-glass'],
+ ]){
+  const category=categories.find(c=>c.slug===slug);
+  const rule={...oilFilterRule(),code:'TEST_GLASS_'+type,epcGroup:article.slice(4,6),matchValue:type,
+   targetCategoryId:category.id,targetCategorySlug:slug,targetParentId:700,targetParentSlug:'body-glass'};
+  const fixture=repositoryFixture({currentProduct:{...product(),article,articleNormalized:article,name,technicalEpcGroups:[article.slice(4,6)]},rules:[rule]});
+  const first=await classify(fixture);assert.equal(first.finalCategory,slug);assert.equal(first.decision,'ASSIGNED_NEW_HIGH');
+  const again=await classify(fixture);assert.equal(again.finalCategory,slug);assert.equal(fixture.state.memberships.filter(m=>m.isPrimary).length,1);
+  const manual=repositoryFixture({currentProduct:{...product(),article,articleNormalized:article,name,technicalEpcGroups:[article.slice(4,6)]},rules:[rule],
+   memberships:[membership({categoryId:700,categorySlug:'body-glass',source:'MANUAL',origin:'ADMIN',confidence:'HIGH',approvalStatus:'MANUAL_APPROVED'})]});
+  assert.equal((await classify(manual)).decision,'PRESERVE_MANUAL');
+ }
+});
 
 test("import orchestration assigns HIGH with IMPORT provenance and is idempotent", async () => {
   const fixture = repositoryFixture();

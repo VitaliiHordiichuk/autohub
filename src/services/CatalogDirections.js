@@ -1,3 +1,5 @@
+import { GLASS_CATEGORY_SLUGS } from "./MercedesGlassClassification.js";
+
 // Customer-facing navigation only. These slugs refer to existing customer taxonomy roots;
 // no category or assignment is created or changed by a direction.
 const ENGINE_NAVIGATION_GROUPS = Object.freeze([
@@ -22,7 +24,8 @@ export const CATALOG_DIRECTIONS = Object.freeze([
   { slug: "chassis", roots: ["suspension", "steering", "wheels"], names: { uk: "Ходова частина", ru: "Ходовая часть", en: "Chassis" } },
   { slug: "brakes", roots: ["brakes"], names: { uk: "Гальма", ru: "Тормоза", en: "Brakes" } },
   { slug: "electrical", roots: ["electrical-electronics-lighting"], names: { uk: "Електрика та освітлення", ru: "Электрика и освещение", en: "Electrical and lighting" } },
-  { slug: "body-interior-climate", roots: ["body-glass", "interior-safety", "climate"], names: { uk: "Кузов, салон і клімат", ru: "Кузов, салон и климат", en: "Body, interior and climate" } },
+  { slug: "body-interior-climate", roots: ["body-glass", "interior-safety", "climate"], excludeSubtrees: GLASS_CATEGORY_SLUGS, names: { uk: "Кузов, салон і клімат", ru: "Кузов, салон и климат", en: "Body, interior and climate" } },
+  { slug: "glass", roots: GLASS_CATEGORY_SLUGS, optionalRoots: true, forceDirectionRoute: true, names: { uk: "Скло", ru: "Стёкла", en: "Glass" } },
   { slug: "fasteners", roots: ["fasteners-seals-standard-parts"], names: { uk: "Кріплення та ущільнення", ru: "Крепёж и уплотнения", en: "Fasteners and seals" } },
   { slug: "accessories", roots: ["accessories"], names: { uk: "Аксесуари", ru: "Аксессуары", en: "Accessories" } },
 ]);
