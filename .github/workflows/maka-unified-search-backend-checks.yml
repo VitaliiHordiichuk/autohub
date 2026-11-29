@@ -60,7 +60,8 @@ jobs:
         run: |
           node --check src/services/ProductArrivalService.js
           node --check src/routes/admin-arrivals.routes.js
-          node --test --test-concurrency=1 tests/public-catalog-global-listing.test.js tests/product-arrivals-access.test.js tests/product-arrivals.integration.test.js
+          node --test --test-concurrency=1 tests/public-catalog-global-listing.test.js tests/public-catalog-directions.test.js tests/product-arrivals-access.test.js tests/product-arrivals.integration.test.js tests/customer-glass-catalog.integration.test.js
+          node --test src/services/MercedesGlassClassification.test.js
       - run: |
           node --check src/controllers/search.controller.js
           node --check src/controllers/makatron-search-bridge.controller.js
