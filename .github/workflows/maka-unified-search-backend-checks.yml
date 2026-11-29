@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feat/maka-unified-search-backend-2026-10-27
+      - feature/mobile-storefront-api-2026-11-28
   pull_request:
     branches:
       - main
@@ -29,7 +30,25 @@ jobs:
       BACKGROUND_JOBS_ENABLED: "false"
       EMAIL_IMPORT_SCHEDULER_ENABLED: "false"
       TELEGRAM_BOT_POLLING_ENABLED: "false"
+      # Disposable CI database; these credentials never access a real environment.
+      MAKA_ARRIVALS_TEST_PORT: "55449"
+      MAKA_ARRIVALS_TEST_USER: maka_arrivals_ci
+      MAKA_ARRIVALS_TEST_PASSWORD: maka_ci_only
     runs-on: ubuntu-latest
+    services:
+      arrivals-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: maka_arrivals_ci
+          POSTGRES_PASSWORD: maka_ci_only
+          POSTGRES_DB: maka_arrivals_test
+        ports:
+          - 55449:5432
+        options: >-
+          --health-cmd "pg_isready -U maka_arrivals_ci -d maka_arrivals_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,6 +56,11 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Catalogue, private photo queue and committed arrivals
+        run: |
+          node --check src/services/ProductArrivalService.js
+          node --check src/routes/admin-arrivals.routes.js
+          node --test --test-concurrency=1 tests/public-catalog-global-listing.test.js tests/product-arrivals-access.test.js tests/product-arrivals.integration.test.js
       - run: |
           node --check src/controllers/search.controller.js
           node --check src/controllers/makatron-search-bridge.controller.js
