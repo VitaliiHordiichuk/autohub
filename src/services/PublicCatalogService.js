@@ -301,6 +301,7 @@ export const PublicCatalogService = {
     if (normalizedPage === null) return null;
     const isGlobalListing = listing === "all" || listing === "new-arrivals";
     const isNewArrivals = listing === "new-arrivals";
+    const isPartsListing = listing === "all";
     const useCustomerTaxonomy = isCustomerTaxonomyPublicEnabled();
     const isDirection = !isGlobalListing && directionSlug !== null;
     if (isDirection && (!useCustomerTaxonomy || !catalogDirection(directionSlug))) return null;
@@ -396,11 +397,58 @@ export const PublicCatalogService = {
       price_desc: "filtered.minimum_available_price DESC NULLS LAST, filtered.display_name, p.article",
       name_asc: "filtered.display_name, p.article",
     }[normalizedSort] + (isGlobalListing ? ", p.id" : ""));
+    // Exclude the same accessory tree used by public navigation before counting
+    // and pagination. Never infer merchandise from an article prefix.
+    const accessoryScopeSql = !isPartsListing ? "" : useCustomerTaxonomy
+      ? `accessory_scope AS (
+          SELECT id FROM customer_categories
+          WHERE slug='accessories' AND status='ACTIVE' AND is_active=TRUE
+          UNION ALL
+          SELECT child.id FROM customer_categories child
+          JOIN accessory_scope parent ON child.parent_id=parent.id
+          WHERE child.status='ACTIVE' AND child.is_active=TRUE
+        ),
+        accessory_product_ids AS MATERIALIZED (
+          SELECT DISTINCT membership.product_id
+          FROM accessory_scope scope
+          JOIN product_customer_categories membership ON membership.customer_category_id=scope.id
+          WHERE membership.is_primary=TRUE
+            AND membership.approval_status IN ('AUTO_APPROVED','MANUAL_APPROVED')
+        ),`
+      : `accessory_scope AS (
+          SELECT id FROM categories WHERE slug='mb-accessories-b' AND is_active=TRUE
+          UNION ALL
+          SELECT child.id FROM categories child
+          JOIN accessory_scope parent ON child.parent_id=parent.id
+          WHERE child.is_active=TRUE
+        ),
+        accessory_product_ids AS MATERIALIZED (
+          SELECT DISTINCT assignment.product_id
+          FROM accessory_scope scope
+          JOIN product_categories assignment ON assignment.category_id=scope.id
+          WHERE assignment.assignment_source='MANUAL'
+            OR (assignment.assignment_source='AUTO_RULE' AND NOT EXISTS (
+              SELECT 1 FROM product_categories manual_assignment
+              WHERE manual_assignment.product_id=assignment.product_id
+                AND manual_assignment.assignment_source='MANUAL'
+                AND NOT category_is_within_tree(manual_assignment.category_id,'mb-accessories-b')
+            ))
+            OR (assignment.assignment_source='ACCESSORY_RULE' AND NOT EXISTS (
+              SELECT 1 FROM product_categories manual_assignment
+              WHERE manual_assignment.product_id=assignment.product_id
+                AND manual_assignment.assignment_source='MANUAL'
+                AND category_is_within_tree(manual_assignment.category_id,'mb-accessories-b')
+            ))
+        ),`;
     const categoryProductScopeSql = isGlobalListing
-      ? `category_product_ids AS MATERIALIZED (
+      ? `${accessoryScopeSql}category_product_ids AS MATERIALIZED (
           SELECT product.id AS product_id
           FROM products product
           WHERE product.is_active = TRUE AND $1::integer IS NULL
+            ${isPartsListing ? `AND NOT EXISTS (
+              SELECT 1 FROM accessory_product_ids accessory
+              WHERE accessory.product_id=product.id
+            )` : ""}
             ${isNewArrivals ? `AND EXISTS (
               SELECT 1 FROM product_arrival_state arrival
               WHERE arrival.product_id=product.id AND arrival.in_stock=TRUE

@@ -58,7 +58,7 @@ test("global page uses one database scope, real customer-priced offer IDs and un
   assert.equal(db.calls.length, 1);
   assert.deepEqual(db.calls[0].values, [null, "uk", "A 167", "A167", "available", 700, 900, 15, false, 24, 24]);
   assert.match(db.calls[0].sql, /SELECT product\.id AS product_id\s+FROM products product/);
-  assert.doesNotMatch(db.calls[0].sql, /JOIN product_customer_categories|JOIN product_categories/);
+  assert.match(db.calls[0].sql, /AND NOT EXISTS \(\s+SELECT 1 FROM accessory_product_ids accessory\s+WHERE accessory\.product_id=product\.id/);
   assert.match(db.calls[0].sql, /ORDER BY filtered\.minimum_available_price DESC NULLS LAST, filtered\.display_name, p\.article, p\.id/);
   assert.deepEqual(result.pagination, { page: 2, pageSize: 24, total: 49, pages: 3 });
   assert.equal(result.category.slug, "all");
@@ -90,6 +90,7 @@ test("new arrivals force publication order, fourteen days, real photos and avail
   assert.match(db.calls[0].sql, /WHEN UPPER\(BTRIM\(COALESCE\(s\.type, ''\)\)\) = 'PARTNER' THEN FALSE/);
   assert.match(db.calls[0].sql, /stock_reservations/);
   assert.doesNotMatch(db.calls[0].sql, /updated_at|special_order/);
+  assert.doesNotMatch(db.calls[0].sql, /accessory_scope|accessory_product_ids/);
   assert.equal(db.calls[0].values[4], "available");
   assert.equal(result.filters.availability, "available");
   assert.equal(result.filters.sort, "default");
@@ -98,6 +99,32 @@ test("new arrivals force publication order, fourteen days, real photos and avail
   assert.equal(result.products[0].arrivedAt, "2026-11-27T08:30:00.000Z");
   assert.equal("arrival_published_at" in result.products[0], false);
   assert.deepEqual(result.products[0].offers.map(offer => offer.id), [701]);
+});
+
+for (const customerTaxonomy of [true, false]) test(`parts exclude the active accessory tree before pagination (${customerTaxonomy ? "customer" : "legacy"} taxonomy)`, async t => {
+  const previous = process.env.CUSTOMER_TAXONOMY_PUBLIC_ENABLED;
+  process.env.CUSTOMER_TAXONOMY_PUBLIC_ENABLED = String(customerTaxonomy);
+  t.after(() => { if (previous === undefined) delete process.env.CUSTOMER_TAXONOMY_PUBLIC_ENABLED; else process.env.CUSTOMER_TAXONOMY_PUBLIC_ENABLED = previous; });
+  t.mock.method(OfferService, "getOffersByProductIds", async () => new Map());
+  const db = database([], 25);
+  await PublicCatalogService.getProducts({ page: 3 }, db);
+  assert.equal(db.calls.length, 2);
+  for (const { sql } of db.calls) {
+    assert.match(sql, /JOIN accessory_scope parent ON child\.parent_id=parent\.id/);
+    assert.match(sql, /WHERE accessory\.product_id=product\.id/);
+    assert.ok(sql.indexOf("accessory_product_ids AS MATERIALIZED") < sql.indexOf("product_metrics AS"));
+    assert.doesNotMatch(sql, /article\s+(LIKE|ILIKE)|B6%/);
+    if (customerTaxonomy) {
+      assert.match(sql, /slug='accessories' AND status='ACTIVE' AND is_active=TRUE/);
+      assert.match(sql, /membership\.is_primary=TRUE/);
+      assert.match(sql, /membership\.approval_status IN \('AUTO_APPROVED','MANUAL_APPROVED'\)/);
+      assert.doesNotMatch(sql, /JOIN product_categories assignment/);
+    } else {
+      assert.match(sql, /slug='mb-accessories-b' AND is_active=TRUE/);
+      for (const source of ['MANUAL', 'AUTO_RULE', 'ACCESSORY_RULE']) assert.ok(sql.includes(`assignment_source='${source}'`));
+      assert.match(sql, /NOT category_is_within_tree\(manual_assignment.category_id,'mb-accessories-b'\)/);
+    }
+  }
 });
 
 test("global listings work independently of taxonomy feature flags and normalize invalid filters", async t => {
