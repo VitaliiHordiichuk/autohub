@@ -1,6 +1,6 @@
 import { pool } from "../config/db.js";
 import { isCustomerTaxonomyPublicEnabled } from "../config/featureFlags.js";
-import { OfferService } from "./OfferService.js";
+import { eligiblePublicOffers, OfferService } from "./OfferService.js";
 import { ProductPlaceholderService } from "./ProductPlaceholderService.js";
 import { PublicProductImageService } from "./PublicProductImageService.js";
 import { publicProductName } from "./ProductNameService.js";
@@ -294,12 +294,15 @@ export const PublicCatalogService = {
     slug, locale = "uk", page = 1, query = "", availability = "all",
     minPrice = null, maxPrice = null, sort = "default", pricingContext = null,
     availabilityContext = null, directionSlug = null, subgroupSlug = null,
+    listing = null,
   }, db = pool) {
     locale = publicLocale(locale);
     const normalizedPage = parsePublicPage(page);
     if (normalizedPage === null) return null;
+    const isGlobalListing = listing === "all" || listing === "new-arrivals";
+    const isNewArrivals = listing === "new-arrivals";
     const useCustomerTaxonomy = isCustomerTaxonomyPublicEnabled();
-    const isDirection = directionSlug !== null;
+    const isDirection = !isGlobalListing && directionSlug !== null;
     if (isDirection && (!useCustomerTaxonomy || !catalogDirection(directionSlug))) return null;
     const direction = isDirection
       ? (await this.getDirections(locale, db)).find((item) => item.slug === directionSlug)
@@ -315,7 +318,14 @@ export const PublicCatalogService = {
       ? (navigationGroup ? navigationGroup.categoryIds : subgroup ? [subgroup.id] : direction.rootIds)
       : null;
     const isVirtualOther = useCustomerTaxonomy && slug === OTHER_CATEGORY.slug;
-    const categoryResult = isDirection
+    const categoryResult = isGlobalListing
+      ? { rows: [{
+        id: null, parent_id: null, slug: isNewArrivals ? "new-arrivals" : "all",
+        name: (isNewArrivals
+          ? { uk: "Нові надходження", ru: "Новые поступления", en: "New arrivals" }
+          : { uk: "Усі запчастини", ru: "Все запчасти", en: "All parts" })[locale],
+      }] }
+      : isDirection
       ? { rows: [{ id: null, parent_id: null, slug: direction.slug, name: !subgroup && navigationGroup ? navigationGroup.name : direction.name }] }
       : useCustomerTaxonomy
       ? (isVirtualOther
@@ -355,7 +365,7 @@ export const PublicCatalogService = {
         WHERE c.slug = $1 AND c.is_active = TRUE LIMIT 1`, [slug]);
     const row = categoryResult.rows[0];
     if (!row) return null;
-    const categoryName = useCustomerTaxonomy
+    const categoryName = isGlobalListing || useCustomerTaxonomy
       ? row.name
       : localizedName(row, locale);
     const parentName = useCustomerTaxonomy
@@ -369,24 +379,37 @@ export const PublicCatalogService = {
     const limit = 24;
     const normalizedQuery = catalogQuery(query);
     const normalizedArticleQuery = normalizedQuery.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const normalizedAvailability = catalogAvailability(availability);
+    const normalizedAvailability = isNewArrivals ? "available" : catalogAvailability(availability);
     let normalizedMinPrice = catalogPrice(minPrice);
     let normalizedMaxPrice = catalogPrice(maxPrice);
     if (normalizedMinPrice !== null && normalizedMaxPrice !== null && normalizedMinPrice > normalizedMaxPrice) {
       [normalizedMinPrice, normalizedMaxPrice] = [normalizedMaxPrice, normalizedMinPrice];
     }
-    const normalizedSort = catalogSort(sort);
+    const normalizedSort = isNewArrivals ? "default" : catalogSort(sort);
     const discountPercent = Number(pricingContext?.discountPercent) || 0;
     const isVip = pricingContext?.isVip === true;
-    const orderSql = {
+    const orderSql = isNewArrivals ? "p.created_at DESC, p.id DESC" : ({
       default: `CASE WHEN filtered.has_available_offer THEN 0 ELSE 1 END,
         CASE WHEN EXISTS (SELECT 1 FROM product_images pi_order WHERE pi_order.product_id=p.id) THEN 0 ELSE 1 END,
         filtered.display_name, p.article`,
       price_asc: "filtered.minimum_available_price ASC NULLS LAST, filtered.display_name, p.article",
       price_desc: "filtered.minimum_available_price DESC NULLS LAST, filtered.display_name, p.article",
       name_asc: "filtered.display_name, p.article",
-    }[normalizedSort];
-    const categoryProductScopeSql = isDirection
+    }[normalizedSort] + (isGlobalListing ? ", p.id" : ""));
+    const categoryProductScopeSql = isGlobalListing
+      ? `category_product_ids AS MATERIALIZED (
+          SELECT product.id AS product_id
+          FROM products product
+          WHERE product.is_active = TRUE AND $1::integer IS NULL
+            ${isNewArrivals ? `AND product.created_at IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM product_images arrival_image
+              WHERE arrival_image.product_id = product.id
+                AND NULLIF(BTRIM(arrival_image.url), '') IS NOT NULL
+                AND arrival_image.url !~* '/api/products/[^/?#]+/placeholder([?#]|$)'
+            )` : ""}
+        )`
+      : isDirection
       ? `category_scope AS (
           SELECT id FROM customer_categories
           WHERE id = ANY($1::integer[]) AND status = 'ACTIVE' AND is_active = TRUE
@@ -570,6 +593,13 @@ export const PublicCatalogService = {
               AND po.quantity>0
               AND (w.id IS NULL OR w.is_active=TRUE)
               AND (s.id IS NULL OR s.is_active=TRUE)
+              ${isNewArrivals ? `AND CASE
+                WHEN UPPER(BTRIM(COALESCE(s.type, ''))) = 'OWN' THEN TRUE
+                WHEN UPPER(BTRIM(COALESCE(s.type, ''))) = 'PARTNER' THEN FALSE
+                WHEN UPPER(BTRIM(COALESCE(w.type, ''))) = 'OWN' THEN TRUE
+                WHEN UPPER(BTRIM(COALESCE(w.type, ''))) = 'SUPPLIER' THEN FALSE
+                ELSE UPPER(BTRIM(COALESCE(po.source_type, ''))) NOT IN ('SUPPLIER', 'SUPPLIER_ORDER')
+              END` : ""}
               ) candidates
             ) priced
             WINDOW source_group AS (PARTITION BY priced.source_key)
@@ -596,11 +626,12 @@ export const PublicCatalogService = {
           AND ($7::numeric IS NULL OR minimum_available_price <= $7::numeric)
       )
     `;
-    const filterParameters = [isDirection ? directionScopeIds : isVirtualOther ? null : row.id, locale, normalizedQuery, normalizedArticleQuery,
+    const filterParameters = [isGlobalListing ? null : isDirection ? directionScopeIds : isVirtualOther ? null : row.id, locale, normalizedQuery, normalizedArticleQuery,
       normalizedAvailability, normalizedMinPrice, normalizedMaxPrice, discountPercent, isVip];
     const [productResult, childrenResult] = await Promise.all([
       db.query(`${filteredProductsSql}
       SELECT p.id, p.article, p.article_normalized,
+             ${isNewArrivals ? "p.created_at," : ""}
              filtered.display_name AS name,
              filtered.name_provider,
              COUNT(*) OVER()::integer AS filtered_count,
@@ -626,7 +657,9 @@ export const PublicCatalogService = {
       LEFT JOIN part_manufacturers pm ON pm.id = p.manufacturer_id
       ORDER BY ${orderSql}
       LIMIT $10 OFFSET $11`, [...filterParameters, limit, (normalizedPage - 1) * limit]),
-      isDirection
+      isGlobalListing
+        ? Promise.resolve({ rows: [] })
+        : isDirection
         ? Promise.resolve({ rows: direction.subgroups.map((item) => ({
           ...item, product_count: item.productCount,
         })) })
@@ -809,8 +842,14 @@ export const PublicCatalogService = {
         imageUrls: product.image_urls,
         imageVariants: product.image_variants,
       });
+      const offers = offersByProductId.get(Number(product.id)) || [];
+      const publicOffers = isNewArrivals
+        ? eligiblePublicOffers(offers).filter((offer) => offer.sourceType === "OWN_STOCK")
+        : offers;
+      const { created_at: createdAt, ...publicProduct } = product;
       return {
-        ...product,
+        ...publicProduct,
+        ...(isNewArrivals ? { createdAt: new Date(createdAt).toISOString() } : {}),
         name,
         image_url: image.imageUrl,
         image_urls: image.imageUrls,
@@ -818,10 +857,7 @@ export const PublicCatalogService = {
         image_variants: image.imageVariants,
         hasRealImage: image.hasRealImage,
         isPlaceholder: image.isPlaceholder,
-        offers:
-          (offersByProductId.get(
-            Number(product.id)
-          ) || []).map(publicCatalogOffer),
+        offers: publicOffers.map(publicCatalogOffer),
       };
     });
     return {
@@ -829,7 +865,7 @@ export const PublicCatalogService = {
         ...(row.id === null ? {} : { id: Number(row.id) }),
         slug: row.slug,
         name: categoryName,
-        ...(useCustomerTaxonomy ? { isVirtual: isVirtualOther } : {}),
+        ...(isGlobalListing ? { isVirtual: true } : useCustomerTaxonomy ? { isVirtual: isVirtualOther } : {}),
         ...(isDirection ? { isDirection: true, rootSlugs: direction.rootSlugs,
           selectedSubgroup: navigationGroup?.slug || subgroup?.slug || null } : {}),
         parent: row.parent_id ? {
@@ -858,5 +894,16 @@ export const PublicCatalogService = {
         sort: normalizedSort,
       },
     };
+  },
+
+  getProducts(options = {}, db = pool) {
+    return this.getCategoryProducts({ ...options, listing: "all", directionSlug: null, subgroupSlug: null }, db);
+  },
+
+  getNewArrivals(options = {}, db = pool) {
+    // Creation time is the first catalogue insertion, never a price/photo refresh.
+    // A database without products.created_at must fail rather than invent a date.
+    return this.getCategoryProducts({ ...options, listing: "new-arrivals", directionSlug: null,
+      subgroupSlug: null, availability: "available", sort: "default" }, db);
   },
 };

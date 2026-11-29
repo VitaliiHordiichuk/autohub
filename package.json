@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "preview:catalog": "node scripts/start-readonly-catalog-preview.mjs",
     "test": "node scripts/test/run-isolated-tests.mjs",
     "test:isolated": "node scripts/test/run-isolated-tests.mjs",
     "sync:return-policy-legacy": "node scripts/sync-return-policy-to-legacy.mjs",
