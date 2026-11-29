@@ -150,6 +150,24 @@ describe("committed product arrivals", { skip: process.env.MAKA_ARRIVALS_TEST_PO
       assert.equal(Number((await db.query("SELECT count(*) FROM product_arrival_changes")).rows[0].count),0);
     } finally {for(const client of clients){await client.query("ROLLBACK");client.release();}}
   });
+  test("overlapping warehouse imports lock arrivals in a consistent order despite opposite file order", async () => {
+    await db.query("INSERT INTO products(id,article,name) VALUES(16,'A0000000016','Тест 16'),(17,'A0000000017','Тест 17')");
+    await db.query("INSERT INTO product_offers(product_id,warehouse_id,quantity,is_available) SELECT p.id,w.id,0,FALSE FROM products p CROSS JOIN warehouses w WHERE p.id IN(16,17) AND w.id IN(1,2)");
+    const clients=await Promise.all([db.connect(),db.connect()]);
+    try {
+      for(let index=0;index<clients.length;index++) {
+        await clients[index].query("BEGIN");
+        for(const product of index===0?[16,17]:[17,16]) await clients[index].query(
+          "UPDATE product_offers SET quantity=2,is_available=TRUE,last_import_at=clock_timestamp() WHERE product_id=$1 AND warehouse_id=$2",[product,index+1]);
+      }
+      await Promise.all(clients.map(client=>client.query("COMMIT")));
+      for(const product of [16,17]) {
+        assert.ok((await state(product)).received_at);
+        assert.equal(Number((await db.query("SELECT maka_arrival_stock_quantity($1) AS quantity",[product])).rows[0].quantity),4);
+      }
+      assert.equal(Number((await db.query("SELECT count(*) FROM product_arrival_changes")).rows[0].count),0);
+    } finally {for(const client of clients){await client.query("ROLLBACK");client.release();}}
+  });
   test("one hundred photo-ready arrivals remain in the full fourteen-day list", async () => {
     const client=await db.connect();
     try {

@@ -115,24 +115,27 @@ CREATE OR REPLACE FUNCTION maka_flush_arrival() RETURNS TRIGGER
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
 DECLARE change RECORD; previous RECORD; has_stock BOOLEAN; observed_at TIMESTAMPTZ := clock_timestamp();
 BEGIN
-  SELECT * INTO change FROM public.product_arrival_changes
-    WHERE transaction_id=NEW.transaction_id AND product_id=NEW.product_id;
-  IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM public.products WHERE id=NEW.product_id) THEN RETURN NULL; END IF;
-  INSERT INTO public.product_arrival_state(product_id,in_stock) VALUES(NEW.product_id,FALSE)
-    ON CONFLICT(product_id) DO NOTHING;
-  SELECT * INTO previous FROM public.product_arrival_state WHERE product_id=NEW.product_id FOR UPDATE;
-  has_stock := public.maka_arrival_has_stock(NEW.product_id);
-  IF has_stock AND NOT previous.in_stock AND change.eligible THEN
-    UPDATE public.product_arrival_state SET in_stock=TRUE,received_at=observed_at,
-      published_at=CASE WHEN public.maka_arrival_has_photo(NEW.product_id) THEN observed_at ELSE NULL END
-      WHERE product_id=NEW.product_id;
-  ELSE
-    UPDATE public.product_arrival_state SET in_stock=has_stock,
-      published_at=CASE WHEN has_stock AND received_at IS NOT NULL AND published_at IS NULL
-        AND public.maka_arrival_has_photo(NEW.product_id) THEN observed_at ELSE published_at END
-      WHERE product_id=NEW.product_id;
-  END IF;
-  DELETE FROM public.product_arrival_changes WHERE transaction_id=NEW.transaction_id AND product_id=NEW.product_id;
+  -- Flush the transaction in a common product order. Two warehouse imports may
+  -- contain the same products in opposite file order; per-row flushes deadlock.
+  FOR change IN SELECT * FROM public.product_arrival_changes
+    WHERE transaction_id=NEW.transaction_id ORDER BY product_id LOOP
+    IF NOT EXISTS(SELECT 1 FROM public.products WHERE id=change.product_id) THEN CONTINUE; END IF;
+    INSERT INTO public.product_arrival_state(product_id,in_stock) VALUES(change.product_id,FALSE)
+      ON CONFLICT(product_id) DO NOTHING;
+    SELECT * INTO previous FROM public.product_arrival_state WHERE product_id=change.product_id FOR UPDATE;
+    has_stock := public.maka_arrival_has_stock(change.product_id);
+    IF has_stock AND NOT previous.in_stock AND change.eligible THEN
+      UPDATE public.product_arrival_state SET in_stock=TRUE,received_at=observed_at,
+        published_at=CASE WHEN public.maka_arrival_has_photo(change.product_id) THEN observed_at ELSE NULL END
+        WHERE product_id=change.product_id;
+    ELSE
+      UPDATE public.product_arrival_state SET in_stock=has_stock,
+        published_at=CASE WHEN has_stock AND received_at IS NOT NULL AND published_at IS NULL
+          AND public.maka_arrival_has_photo(change.product_id) THEN observed_at ELSE published_at END
+        WHERE product_id=change.product_id;
+    END IF;
+    DELETE FROM public.product_arrival_changes WHERE transaction_id=NEW.transaction_id AND product_id=change.product_id;
+  END LOOP;
   RETURN NULL;
 END;
 $$;
