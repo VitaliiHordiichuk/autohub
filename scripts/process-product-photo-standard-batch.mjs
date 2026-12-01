@@ -58,6 +58,9 @@ if(!['plan','apply','verify'].includes(command)||!option('directory')){
    const previous=JSON.parse(JSON.stringify(receipt.after));
    assert.deepEqual(JSON.parse(JSON.stringify(row)),previous,'Applied photo was edited after publication');
    assert.equal(row.original_storage_key,receipt.appliedSnapshot.original_storage_key);
+   const planned=await json(directory+'/plans/'+receipt.photoId+'.json');
+   assert.equal(row.original_storage_key,planned.snapshot.original_storage_key);
+   assert.equal(sha256(await storage.read(row.original_storage_key)),planned.sourceSha256,'Immutable original changed');
    const ledger=(await db.query('SELECT * FROM product_image_objects WHERE image_id=$1',[receipt.photoId])).rows;
    for(const slot of IMAGE_SLOTS){
     const object=ledger.find(o=>o.storage_key===row[slot.key]);assert.ok(object?.published_at);assert.equal(object.state,'CURRENT');assert.equal(object.role,slot.role);
