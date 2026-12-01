@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { pool } from '../config/db.js';
 import { createProductImageStorage } from '../services/ProductImageService.js';
-import { resolveCurrentPublishedImage, resolvePublishedImage, sha256 } from '../services/ProductImageLifecycle.js';
+import { isPreservedPublishedAlias, resolveCurrentPublishedImage, resolvePublishedImage, sha256 } from '../services/ProductImageLifecycle.js';
 
 function matchesIfNoneMatch(value, etag) {
   if (typeof value !== 'string') return false;
@@ -56,11 +56,19 @@ export function createProductMediaRouter({ db = pool, storageFactory = createPro
     try {
       const image = await resolvePublishedImage(db, req.params.imageId, req.params.role, hash);
       if (!image) return res.sendStatus(404);
-      if (image.sha256 !== hash || Number(image.current_image_id) !== Number(req.params.imageId)) {
+      const retained = isPreservedPublishedAlias(image, req.params.imageId, req.params.role, hash);
+      if (!retained && (image.sha256 !== hash || Number(image.current_image_id) !== Number(req.params.imageId))) {
         // The old managed URL follows its replacement, even across image ids.
         // Never redirect to a caller-supplied URL or an unverified R2 key.
         const target = `/api/product-media/${image.current_image_id}/${req.params.role}/${image.sha256}.webp`;
         return res.set('Cache-Control', 'public, max-age=300').redirect(302, target);
+      }
+      const etag = `"${retained ? image.sha256 : hash}"`;
+      const cacheControl = retained ? 'public, no-cache, must-revalidate' : 'public, max-age=3600';
+      if (retained) {
+        res.set({ 'Content-Type': 'image/webp', 'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff', ETag: etag });
+        if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) return res.status(304).end();
       }
       // Do not expose a disposable R2 URL as a redirect target: Google would rediscover it.
       // Old version URLs redirect here; the current version returns the actual image bytes.
@@ -71,12 +79,12 @@ export function createProductMediaRouter({ db = pool, storageFactory = createPro
           throw new Error('Stored image size mismatch');
         }
         return res.set({ 'Content-Type': 'image/webp', 'Content-Length': String(head.ContentLength),
-          'Cache-Control': 'public, max-age=3600', ETag: `"${hash}"` }).end();
+          'Cache-Control': cacheControl, ETag: etag }).end();
       }
       const body = await storage.read(image.storage_key);
       if (sha256(body) !== image.sha256) throw new Error('Stored image checksum mismatch');
-      return res.set({ 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=3600',
-        'X-Content-Type-Options': 'nosniff', ETag: `"${hash}"` }).send(body);
+      return res.set({ 'Content-Type': 'image/webp', 'Cache-Control': cacheControl,
+        'X-Content-Type-Options': 'nosniff', ETag: etag }).send(body);
     } catch {
       // Transient storage/DB errors must not become a cached missing-image response.
       return res.set({ 'Cache-Control': 'no-store', 'Retry-After': '60' }).sendStatus(503);

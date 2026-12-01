@@ -14,7 +14,7 @@ import {
 } from "./ProductImageProcessor.js";
 import { ProductPublicUpdateService } from "./ProductPublicUpdateService.js";
 import { normalizeArticle } from "./articleEngine/normalize.js";
-import { IMAGE_SLOTS, prepareVariant, publishObjects, rememberExisting, rememberOriginal, sha256, stableSiteImageUrl, transaction, withImageLock } from './ProductImageLifecycle.js';
+import { IMAGE_SLOTS, prepareVariant, preservedManagedImageUrls, publishObjects, rememberExisting, rememberOriginal, sha256, stableSiteImageUrl, transaction, withImageLock } from './ProductImageLifecycle.js';
 
 const mimeExtensions = new Map([
   ["image/jpeg", ".jpg"], ["image/png", ".png"], ["image/webp", ".webp"],
@@ -288,6 +288,10 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       WHERE pi.id=$1`, [id]);
     const row = rowResult.rows[0];
     if (!row?.original_storage_key) throw new Error("Оригинал изображения не найден");
+    // Fail closed before any processing-status, ledger or storage mutation. This
+    // internal option is not exposed by the public/admin processing endpoints.
+    const retainedUrls = dependencies.preservePublicUrls === true
+      ? await preservedManagedImageUrls(session, row) : null;
     const storage = dependencies.storage || createProductImageStorage();
     const process = dependencies.process || ProductImageProcessor.process;
     await session.query("UPDATE product_images SET processing_status='PROCESSING',processing_error=NULL WHERE id=$1 AND processing_request_id=$2", [id, row.processing_request_id]);
@@ -315,8 +319,10 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       });
       const variants = [];
       for (const slot of IMAGE_SLOTS) {
-        variants.push(await prepareVariant(session, storage, row, slot,
-          slot.role === 'merchant-1500' ? processed.merchant.variant : processed.variants[slot.size]));
+        const variant = await prepareVariant(session, storage, row, slot,
+          slot.role === 'merchant-1500' ? processed.merchant.variant : processed.variants[slot.size]);
+        variants.push(retainedUrls
+          ? { ...variant, url: retainedUrls[slot.role], preservePublicUrl: true } : variant);
       }
       // Once a changed site derivative is published, switch storefront links to a
       // stable MAKA URL. Later edits keep that URL and resolve to the newest R2 key.
@@ -326,8 +332,8 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       const useStableSiteUrls = Boolean(currentStableUrl) && (
         siteVariants.some(item => !item.reused) || row.processed_url_1600 === currentStableUrl
       );
-      const siteUrls = siteVariants.map(item => useStableSiteUrls
-        ? stableSiteImageUrl(row.id, item.role) : item.url);
+      const siteUrls = siteVariants.map(item => retainedUrls ? retainedUrls[item.role]
+        : useStableSiteUrls ? stableSiteImageUrl(row.id, item.role) : item.url);
       let displayFrame = null;
       if (framingEnabled()) {
         try {
