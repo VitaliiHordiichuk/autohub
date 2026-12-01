@@ -22,6 +22,7 @@ const environmentNames = [
   "R2_PUBLIC_BASE_URL",
   "SMART_PRODUCT_IMAGES_ENABLED",
   "PRODUCT_IMAGE_DISPLAY_FRAMING_ENABLED",
+  "PRODUCT_PHOTO_STANDARD_ENABLED",
   "AUTH_JWT_SECRET",
 ];
 const originalEnvironment = Object.fromEntries(
@@ -43,6 +44,7 @@ before(() => {
   process.env.R2_BUCKET = "test-products";
   process.env.R2_PUBLIC_BASE_URL = "https://images.example.test";
   process.env.AUTH_JWT_SECRET = "test-auth-secret-that-is-at-least-thirty-two-characters";
+  delete process.env.PRODUCT_PHOTO_STANDARD_ENABLED;
 });
 
 after(() => {
@@ -395,6 +397,7 @@ test("PRODUCT MAX is preferred only while the existing smart-processing flag is 
   assert.deepEqual(ProductImageService.capabilities(), {
     smartProcessing: false,
     manualProcessing: true,
+    preferredBrandingMode: "FULL_BRANDED",
     preferredMode: "LEGACY",
     modes: ["PRODUCT_MAX", "SMART_SAFE", "PRODUCT_FOCUS"],
   });
@@ -403,6 +406,7 @@ test("PRODUCT MAX is preferred only while the existing smart-processing flag is 
   assert.deepEqual(ProductImageService.capabilities(), {
     smartProcessing: true,
     manualProcessing: true,
+    preferredBrandingMode: "FULL_BRANDED",
     preferredMode: "PRODUCT_MAX",
     modes: ["PRODUCT_MAX", "SMART_SAFE", "PRODUCT_FOCUS"],
   });

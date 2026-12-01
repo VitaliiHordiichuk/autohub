@@ -13,8 +13,9 @@ import {
   resolveImageProcessingMode,
 } from "./ProductImageProcessor.js";
 import { ProductPublicUpdateService } from "./ProductPublicUpdateService.js";
+import { isProductPhotoStandardEnabled, processStandardProductPhoto } from './ProductPhotoStandard.js';
 import { normalizeArticle } from "./articleEngine/normalize.js";
-import { IMAGE_SLOTS, prepareVariant, preservedManagedImageUrls, publishObjects, rememberExisting, rememberOriginal, sha256, stableSiteImageUrl, transaction, withImageLock } from './ProductImageLifecycle.js';
+import { IMAGE_SLOTS, managedImageUrl, prepareVariant, preservedManagedImageUrls, publishObjects, rememberExisting, rememberOriginal, sha256, stableSiteImageUrl, transaction, withImageLock } from './ProductImageLifecycle.js';
 
 const mimeExtensions = new Map([
   ["image/jpeg", ".jpg"], ["image/png", ".png"], ["image/webp", ".webp"],
@@ -101,12 +102,14 @@ function processingFingerprint(processing) {
   const sourceConfig = processing.processingConfig || {};
   const crop = sourceConfig.crop ?? processing.crop;
   const cropPaddingRatio = sourceConfig.cropPaddingRatio ?? processing.cropPaddingRatio;
+  const photoStandardVersion = sourceConfig.photoStandardVersion ?? processing.photoStandardVersion;
   return createHash("sha256").update(JSON.stringify({
     processingMode: processing.processingMode,
     brandingMode: processing.brandingMode,
     processingConfig: {
       ...(crop ? { crop } : {}),
       ...(cropPaddingRatio !== undefined && cropPaddingRatio !== null ? { cropPaddingRatio } : {}),
+      ...(photoStandardVersion === 1 ? { photoStandardVersion: 1 } : {}),
     },
   })).digest("base64url");
 }
@@ -138,7 +141,27 @@ function verifyPreviewToken(token, expected) {
   }
 }
 
-function resolveProcessingSettings(settings, { requireSmartEnabled = true } = {}) {
+function imageProcessingConfig(row) {
+  return row?.image_processing_config && typeof row.image_processing_config === 'object'
+    ? row.image_processing_config : {};
+}
+
+function standardProfile(processingMode, brandingMode, config) {
+  return config.photoStandardVersion === 1 && brandingMode === IMAGE_BRANDING_MODE.CLEAN
+    && [IMAGE_PROCESSING_MODE.PRODUCT_MAX, IMAGE_PROCESSING_MODE.PRODUCT_FOCUS].includes(processingMode);
+}
+
+function hasProcessedImages(row) {
+  return IMAGE_SLOTS.some(slot => Boolean(row[slot.key] || row[slot.url]));
+}
+
+function isManagedSlotUrl(row, role, url) {
+  const hash = /\/([a-f0-9]{64})\.webp$/.exec(String(url))?.[1];
+  return Boolean(url && (url === stableSiteImageUrl(row.id, role)
+    || (hash && url === managedImageUrl(row.id, role, hash))));
+}
+
+function resolveProcessingSettings(settings, { requireSmartEnabled = true, existingConfig = {} } = {}) {
   const processingMode = resolveImageProcessingMode(settings.processingMode);
   // Explicit, bounded PRODUCT_FOCUS remains available for admins even when
   // automatic Smart processing is disabled. Preview confirmation is still
@@ -164,16 +187,20 @@ function resolveProcessingSettings(settings, { requireSmartEnabled = true } = {}
     throw new Error("Для PRODUCT_FOCUS выбери область кадра");
   }
   const brandingMode = resolveImageBrandingMode(
-    processingMode === IMAGE_PROCESSING_MODE.LEGACY
-      ? settings.brandingMode
-      : settings.brandingMode ?? IMAGE_BRANDING_MODE.FULL_BRANDED,
+    settings.brandingMode ?? (isProductPhotoStandardEnabled() ? IMAGE_BRANDING_MODE.CLEAN
+      : processingMode === IMAGE_PROCESSING_MODE.LEGACY ? undefined : IMAGE_BRANDING_MODE.FULL_BRANDED),
   );
+  const useStandard = brandingMode === IMAGE_BRANDING_MODE.CLEAN
+    && [IMAGE_PROCESSING_MODE.PRODUCT_MAX, IMAGE_PROCESSING_MODE.PRODUCT_FOCUS].includes(processingMode)
+    && (isProductPhotoStandardEnabled() || existingConfig.photoStandardVersion === 1
+      || settings.photoStandardVersion === 1);
   return {
     processingMode,
     brandingMode,
     processingConfig: {
       ...(crop ? { crop } : {}),
       ...(cropPaddingRatio !== undefined ? { cropPaddingRatio } : {}),
+      ...(useStandard ? { photoStandardVersion: 1 } : {}),
     },
   };
 }
@@ -252,21 +279,24 @@ export function buildMerchantImageStorageKey({
   return `products/${product}/merchant/${articleSlug}-photo-${image}-${revision}-clean-${PROCESSED_IMAGE_SIZE}.webp`;
 }
 
-async function buildSmartPreview(source, settings) {
+async function buildSmartPreview(source, settings, existingConfig = {}) {
   const requestedSettings = {
     ...settings,
     processingMode: settings?.processingMode || IMAGE_PROCESSING_MODE.PRODUCT_MAX,
   };
-  const processing = resolveProcessingSettings(requestedSettings);
+  const processing = resolveProcessingSettings(requestedSettings, { existingConfig });
   if (processing.processingMode === IMAGE_PROCESSING_MODE.LEGACY) {
     throw new Error("Предпросмотр доступен только для PRODUCT MAX, SMART SAFE и PRODUCT FOCUS");
   }
-  const processed = await ProductImageProcessor.process(source, {
+  const options = {
     processingMode: processing.processingMode,
     brandingMode: processing.brandingMode,
     crop: processing.processingConfig.crop,
     cropPaddingRatio: processing.processingConfig.cropPaddingRatio,
-  });
+  };
+  const processed = standardProfile(processing.processingMode, processing.brandingMode, processing.processingConfig)
+    ? await processStandardProductPhoto(source, { ...options, cropApproved: Boolean(options.crop) })
+    : await ProductImageProcessor.process(source, options);
   return {
     preview: `data:image/webp;base64,${processed.variants[PROCESSED_IMAGE_SIZE].toString("base64")}`,
     metadata: processed.metadata,
@@ -275,6 +305,7 @@ async function buildSmartPreview(source, settings) {
       brandingMode: processing.brandingMode,
       crop: processing.processingConfig.crop || null,
       cropPaddingRatio: processing.processingConfig.cropPaddingRatio ?? null,
+      ...(processing.processingConfig.photoStandardVersion === 1 ? { photoStandardVersion: 1 } : {}),
     },
   };
 }
@@ -290,10 +321,10 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
     if (!row?.original_storage_key) throw new Error("Оригинал изображения не найден");
     // Fail closed before any processing-status, ledger or storage mutation. This
     // internal option is not exposed by the public/admin processing endpoints.
-    const retainedUrls = dependencies.preservePublicUrls === true
+    const processingConfig = imageProcessingConfig(row);
+    const retainedUrls = dependencies.preservePublicUrls === true || processingConfig.preservePublicUrls === true
       ? await preservedManagedImageUrls(session, row) : null;
     const storage = dependencies.storage || createProductImageStorage();
-    const process = dependencies.process || ProductImageProcessor.process;
     await session.query("UPDATE product_images SET processing_status='PROCESSING',processing_error=NULL WHERE id=$1 AND processing_request_id=$2", [id, row.processing_request_id]);
     try {
       await rememberExisting(session, row, storage);
@@ -301,21 +332,22 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       await rememberOriginal(session, { key: row.original_storage_key, imageId: row.id,
         productId: row.product_id, body: source, url: row.original_url });
       const configuredMode = resolveImageProcessingMode(row.image_processing_mode);
+      const useStandard = standardProfile(configuredMode, row.image_branding_mode, processingConfig);
       // A confirmed manual crop must not silently publish as LEGACY if the
       // automatic feature flag is off while the background job runs.
       const effectiveMode = configuredMode !== IMAGE_PROCESSING_MODE.LEGACY
         && configuredMode !== IMAGE_PROCESSING_MODE.PRODUCT_FOCUS
-        && !isSmartProductImageProcessingEnabled()
+        && !useStandard && !isSmartProductImageProcessingEnabled()
         ? IMAGE_PROCESSING_MODE.LEGACY
         : configuredMode;
-      const processingConfig = row.image_processing_config && typeof row.image_processing_config === "object"
-        ? row.image_processing_config
-        : {};
+      const process = dependencies.process || (useStandard
+        ? processStandardProductPhoto : ProductImageProcessor.process);
       const processed = await process(source, {
         brandingMode: row.image_branding_mode,
         processingMode: effectiveMode,
         crop: processingConfig.crop,
         cropPaddingRatio: processingConfig.cropPaddingRatio,
+        ...(useStandard ? { cropApproved: Boolean(processingConfig.crop) } : {}),
       });
       const variants = [];
       for (const slot of IMAGE_SLOTS) {
@@ -366,6 +398,14 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
             [id, JSON.stringify(bindDisplayFraming(displayFrame,{...row,url:siteUrls[0],storage_key:variants[0].key}))]);
         }
         await publishObjects(session, row, variants);
+        // Protect a new standard photo only after all five managed derivatives
+        // have been published successfully in this same transaction.
+        if (useStandard && processingConfig.preservePublicUrls !== true
+          && variants.every((item, index) => isManagedSlotUrl(row, item.role,
+            index < 4 ? siteUrls[index] : item.url))) {
+          await session.query('UPDATE product_images SET image_processing_config=$2::jsonb WHERE id=$1',
+            [id, JSON.stringify({ ...processingConfig, preservePublicUrls: true })]);
+        }
         if (variants.some(item => !item.reused) || row.display_mode !== 'PROCESSED') {
           await ProductPublicUpdateService.touch(row.product_id, session);
         }
@@ -425,9 +465,12 @@ function enqueue(imageId) {
 export const ProductImageService = {
   capabilities() {
     const smartProcessing = isSmartProductImageProcessingEnabled();
+    const photoStandard = isProductPhotoStandardEnabled();
     return {
       smartProcessing,
       manualProcessing: true,
+      preferredBrandingMode: photoStandard ? IMAGE_BRANDING_MODE.CLEAN : IMAGE_BRANDING_MODE.FULL_BRANDED,
+      ...(photoStandard ? { photoStandardVersion: 1 } : {}),
       ...(framingEnabled() ? {displayFraming:true} : {}),
       preferredMode: smartProcessing ? IMAGE_PROCESSING_MODE.PRODUCT_MAX : IMAGE_PROCESSING_MODE.LEGACY,
       modes: [
@@ -665,12 +708,15 @@ export const ProductImageService = {
   async previewExisting(productId, imageId, settings, db = pool) {
     const product = positiveId(productId, "productId");
     const image = positiveId(imageId, "imageId");
-    const result = await db.query(`SELECT original_storage_key FROM product_images
+    const result = await db.query(`SELECT original_storage_key,image_branding_mode,image_processing_config FROM product_images
       WHERE id=$1 AND product_id=$2`, [image, product]);
     const row = result.rows[0];
     if (!row?.original_storage_key) throw new Error("Оригинал изображения не найден");
     const source = await createProductImageStorage().read(row.original_storage_key);
-    const preview = await buildSmartPreview(source, settings);
+    const preview = await buildSmartPreview(source, {
+      ...settings,
+      brandingMode: settings?.brandingMode ?? row.image_branding_mode,
+    }, imageProcessingConfig(row));
     return {
       ...preview,
       previewToken: issuePreviewToken({
@@ -696,15 +742,24 @@ export const ProductImageService = {
     const product = positiveId(productId, "productId"); const image = positiveId(imageId, "imageId");
     const safeMode = String(mode).toUpperCase();
     if (!["ORIGINAL", "PROCESSED"].includes(safeMode)) throw new Error("Некорректный режим изображения");
-    const result = await db.query(`UPDATE product_images SET display_mode=$3,
+    const outcome = await withImageLock(db, image, async session => {
+      const found = await session.query('SELECT * FROM product_images WHERE id=$1 AND product_id=$2', [image, product]);
+      const row = found.rows[0];
+      if (!row) throw new Error('Изображение не найдено');
+      if (safeMode === 'ORIGINAL' && imageProcessingConfig(row).preservePublicUrls === true) {
+        throw new Error('Для этого фото сохранены публичные ссылки. Изменяй кадр через предварительный просмотр: переключение на оригинал изменит ссылку.');
+      }
+      const result = await session.query(`UPDATE product_images SET display_mode=$3,
       processing_request_id=processing_request_id+1,
       processing_status=CASE WHEN processed_storage_key_1600 IS NOT NULL THEN 'PROCESSED' ELSE 'ORIGINAL_ONLY' END,
       url=CASE WHEN $3='PROCESSED' THEN processed_url_1600 ELSE original_url END,
       storage_key=CASE WHEN $3='PROCESSED' THEN processed_storage_key_1600 ELSE original_storage_key END
       WHERE id=$1 AND product_id=$2 AND ($3='ORIGINAL' OR processed_storage_key_1600 IS NOT NULL) RETURNING id`,
-    [image, product, safeMode]);
-    if (!result.rows[0]) throw new Error(safeMode === "PROCESSED" ? "Обработанная версия ещё не готова" : "Изображение не найдено");
-    await ProductPublicUpdateService.touch(product, db);
+      [image, product, safeMode]);
+      if (!result.rows[0]) throw new Error(safeMode === "PROCESSED" ? "Обработанная версия ещё не готова" : "Изображение не найдено");
+      await ProductPublicUpdateService.touch(product, session);
+    });
+    if (outcome?.busy) throw new Error('Фотография сейчас обрабатывается. Попробуй позже.');
     return this.list(product, db);
   },
 
@@ -712,23 +767,38 @@ export const ProductImageService = {
     const request = resolveSettingsAndDatabase(settings, database);
     const db = request.db;
     const product = positiveId(productId, "productId"); const image = positiveId(imageId, "imageId");
-    const processing = resolveProcessingSettings(request.settings);
-    if (processing.processingMode !== IMAGE_PROCESSING_MODE.LEGACY) {
-      verifyPreviewToken(request.settings.previewToken, {
-        scope: "reprocess",
-        productId: product,
-        imageId: image,
-        processingFingerprint: processingFingerprint(processing),
-      });
-    }
-    const result = await db.query(`UPDATE product_images SET processing_status='PROCESSING',processing_error=NULL,
+    const outcome = await withImageLock(db, image, async session => {
+      const found = await session.query('SELECT * FROM product_images WHERE id=$1 AND product_id=$2', [image, product]);
+      const row = found.rows[0];
+      if (!row) throw new Error('Изображение не найдено');
+      const existingConfig = imageProcessingConfig(row);
+      const processing = resolveProcessingSettings({ ...request.settings,
+        brandingMode: request.settings.brandingMode ?? row.image_branding_mode,
+      }, { existingConfig });
+      if (processing.processingMode !== IMAGE_PROCESSING_MODE.LEGACY) {
+        verifyPreviewToken(request.settings.previewToken, {
+          scope: 'reprocess', productId: product, imageId: image,
+          processingFingerprint: processingFingerprint(processing),
+        });
+      }
+      // Do not queue an edit which could replace an already indexed direct R2
+      // URL. This read-only preflight also validates every published managed alias.
+      const preserve = existingConfig.preservePublicUrls === true
+        || (isProductPhotoStandardEnabled() && hasProcessedImages(row));
+      if (preserve) await preservedManagedImageUrls(session, row);
+      const nextConfig = { ...processing.processingConfig,
+        ...(preserve ? { preservePublicUrls: true } : {}),
+      };
+      const result = await session.query(`UPDATE product_images SET processing_status='PROCESSING',processing_error=NULL,
       processing_request_id=processing_request_id+1,
       image_branding_mode=$3,image_processing_mode=$4,image_processing_config=$5,
       image_review_status='APPROVED',image_review_reason=NULL
       WHERE id=$1 AND product_id=$2 RETURNING id`,
-    [image, product, processing.brandingMode, processing.processingMode,
-      JSON.stringify(processing.processingConfig)]);
-    if (!result.rows[0]) throw new Error("Изображение не найдено");
+      [image, product, processing.brandingMode, processing.processingMode,
+        JSON.stringify(nextConfig)]);
+      if (!result.rows[0]) throw new Error('Изображение не найдено');
+    });
+    if (outcome?.busy) throw new Error('Фотография сейчас обрабатывается. Попробуй позже.');
     enqueue(image);
     return this.list(product, db);
   },

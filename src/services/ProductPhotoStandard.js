@@ -14,12 +14,17 @@ export const PRODUCT_PHOTO_STANDARD = Object.freeze({
   reusePhotoRecord: true,
 });
 
-export async function previewStandardProductPhoto(source, { crop, cropApproved = false } = {}) {
+export function isProductPhotoStandardEnabled(environment = process.env) {
+  return String(environment.PRODUCT_PHOTO_STANDARD_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+export async function processStandardProductPhoto(source, { crop, cropApproved = false, cropPaddingRatio } = {}) {
   if (crop && !cropApproved) throw new Error('Подтвердите границы кадра перед обработкой');
   const result = await processProductImage(source, {
     processingMode: crop ? IMAGE_PROCESSING_MODE.PRODUCT_FOCUS : IMAGE_PROCESSING_MODE.PRODUCT_MAX,
     brandingMode: IMAGE_BRANDING_MODE.CLEAN,
     ...(crop ? { crop } : {}),
+    ...(cropPaddingRatio !== undefined ? { cropPaddingRatio } : {}),
   });
   const uncertainBackground = !crop && result.metadata.detectionMethod === 'SAFE_FULL_FRAME'
     && result.metadata.detectionConfidence !== 'HIGH';
@@ -32,3 +37,5 @@ export async function previewStandardProductPhoto(source, { crop, cropApproved =
     automaticPublicationAllowed: metadata.reviewStatus === 'APPROVED',
   };
 }
+
+export const previewStandardProductPhoto = processStandardProductPhoto;
