@@ -35,6 +35,7 @@ if(!['plan','apply','verify'].includes(command)||!option('directory')){
   await mkdir(directory+'/plans',{recursive:true,mode:0o700});
   await mkdir(directory+'/backups',{recursive:true,mode:0o700});
   await mkdir(directory+'/applied',{recursive:true,mode:0o700});
+  await syncDirectory(directory);
   const baselineFile=directory+'/batch-baseline.json';
   if(!(await exists(baselineFile))){
    assert.equal(command,'plan','Create the plan first');
@@ -88,6 +89,7 @@ if(!['plan','apply','verify'].includes(command)||!option('directory')){
      const saved={...prepared};delete saved.source;delete saved.processed;
      if(prepared.status==='READY'){
       const artifact=directory+'/plans/'+id;await mkdir(artifact,{recursive:true,mode:0o700});
+      await syncDirectory(directory+'/plans');
       await durable(artifact+'/original.bin',prepared.source);
       for(const slot of IMAGE_SLOTS)await durable(artifact+'/'+slot.role+'.webp',slot.role==='merchant-1500'?prepared.processed.merchant.variant:prepared.processed.variants[slot.size]);
       await syncDirectory(artifact);
@@ -99,6 +101,7 @@ if(!['plan','apply','verify'].includes(command)||!option('directory')){
     if(summary.scanned%25===0)console.log(JSON.stringify({progress:true,...summary}));
    }
   }else if(command==='apply'){
+   for(const id of baseline.ids)assert.ok(await exists(directory+'/plans/'+id+'.json'),'The plan is incomplete');
    for(const id of baseline.ids){
     if(summary.scanned>=limit)break;
     const file=directory+'/plans/'+id+'.json',receipt=directory+'/applied/'+id+'.json';
@@ -119,6 +122,7 @@ if(!['plan','apply','verify'].includes(command)||!option('directory')){
       return{directory:folder,snapshotSha256:marker.snapshotSha256};
      }
      await mkdir(folder,{recursive:true,mode:0o700});
+     await syncDirectory(directory+'/backups');
      const objects=[];
      for(const object of payload.objects){assert.equal(sha256(object.body),object.sha256);const known=payload.ledger.find(x=>x.storage_key===object.key);if(known?.sha256)assert.equal(known.sha256,object.sha256,'Current object differs from its ledger');await durable(folder+'/'+object.role+'.bin',object.body);const saved={...object};delete saved.body;objects.push(saved);}
      await save(folder+'/snapshot.json',{snapshot:payload.snapshot,ledger:payload.ledger,objects});
