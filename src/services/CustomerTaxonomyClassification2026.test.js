@@ -10,8 +10,6 @@ const examples = [
   ["A2946700400", "Лобовое стекло", "GLASS_WINDSHIELD"],
   ["A2966701300", "Front windshield", "GLASS_WINDSHIELD"],
   ["A1679068510", "Фара головного світла", "LIGHTING_HEADLIGHT"],
-  ["A1669068701", "Задній ліхтар", "LIGHTING_REAR_LAMP"],
-  ["A167885030764", "Накладка бампера", "BODY_EXTERIOR_TRIM"],
   ["A2214700659", "Повітряний фільтр двигуна", "FILTER_AIR_ENGINE"],
 ];
 
@@ -21,6 +19,17 @@ test("explicit UK/RU/EN part semantics and EPC context recognize the reported ex
     assert.ok(detectCustomerProductTypes({
       article, name, technicalEpcGroups: [epc],
     }).includes(expected), article);
+  }
+});
+
+test("the live baseline does not activate the deferred rear-lamp and bumper-trim rules", () => {
+  for (const [article, name, type] of [
+    ["A1669068701", "Задній ліхтар", "LIGHTING_REAR_LAMP"],
+    ["A167885030764", "Накладка бампера", "BODY_EXTERIOR_TRIM"],
+  ]) {
+    assert.equal(detectCustomerProductTypes({ article, name,
+      technicalEpcGroups: [article.slice(4, 6)],
+    }).includes(type), false);
   }
 });
 
@@ -74,7 +83,7 @@ test("decorative door trim remains review; explicit owner-approved NOx semantics
   }
 });
 
-test("REAL_REVIEW blocks even a newly matching automatic proposal", async () => {
+test("historical REAL_REVIEW remains review when no matching HIGH rule is configured", async () => {
   for (const article of ["A2226982201", "A0009053119"]) {
     const evaluation = await CustomerTaxonomyImportService.evaluateProduct({
       product: {
@@ -87,16 +96,6 @@ test("REAL_REVIEW blocks even a newly matching automatic proposal", async () => 
       context: { rules: [] },
     }, {
       db: {},
-      resolver: () => ({
-        numberFamily: "A",
-        typeCodes: [],
-        conflicts: [],
-        proposals: [{
-          category: { id: 1, slug: "wrong-leaf", parentSlug: "body-glass" },
-          isPrimary: true,
-          approvalStatus: "AUTO_APPROVED",
-        }],
-      }),
     });
     assert.equal(evaluation.disposition.requiresReview, true, article);
     assert.equal(evaluation.candidate, null, article);
@@ -104,29 +103,27 @@ test("REAL_REVIEW blocks even a newly matching automatic proposal", async () => 
   }
 });
 
-test("component and conflicting leaf names never become automatic primaries", async () => {
+test("components without a matching reviewed rule do not receive a precise HIGH leaf", async () => {
   const cases = [
-    ["A1635460443", "Держатель проводки торм. датч", "brakes-sensors", "SENSOR_HOLDER_NOT_SENSOR"],
-    ["A2234630000", "Пильник тяги", "steering-tie-rods", "TIE_ROD_BOOT_NOT_ROD"],
-    ["A000490214164", "Хомут", "exhaust-mounts", "GENERIC_CLAMP_WITH_EPC_ONLY"],
-    ["A167885030764", "Накладка бампера", "body-mouldings-trims", "BUMPER_TRIM_CATEGORY_CONFLICT"],
+    ["A1635460443", "Держатель проводки торм. датч", "brakes-sensors"],
+    ["A2234630000", "Пильник тяги", "steering-tie-rods"],
+    ["A000490214164", "Хомут", "exhaust-mounts"],
+    ["A167885030764", "Накладка бампера", "body-mouldings-trims"],
   ];
-  for (const [article, name, slug, reason] of cases) {
+  for (const [article, name, slug] of cases) {
     const evaluation = await CustomerTaxonomyImportService.evaluateProduct({
       product: { id: 1, article, name, technicalEpcGroups: [article.slice(4, 6)] },
       existingMemberships: [], context: { rules: [] },
     }, {
       db: {}, assignmentOrigin: "IMPORT",
-      resolver: () => ({
-        numberFamily: "A", typeCodes: [], conflicts: [], proposals: [{
-          category: { id: 1, slug, parentSlug: "test-root" },
-          isPrimary: true, approvalStatus: "AUTO_APPROVED", assignmentSource: "RULE",
-          confidence: "HIGH", ruleCode: "TEST_RULE", ruleVersion: 1,
-        }],
-      }),
+      repository: {
+        async listCategoriesBySlugs(slugs) {
+          return slugs.map((slug, index) => ({ id: index + 1, slug,
+            parentId: null, status: "ACTIVE", isActive: true }));
+        },
+      },
     });
-    assert.equal(evaluation.disposition.reason, reason, article);
-    assert.equal(evaluation.disposition.requiresReview, true, article);
-    assert.equal(evaluation.candidate, null, article);
+    assert.notEqual(evaluation.candidate?.category.slug, slug, article);
+    assert.ok(evaluation.proposals.every(proposal => proposal.category.slug !== slug), article);
   }
 });

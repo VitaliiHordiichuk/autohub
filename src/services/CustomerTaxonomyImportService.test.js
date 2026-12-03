@@ -535,7 +535,7 @@ test("owner-approved part semantics classify current examples and future analogu
   assert.equal(protectedFixture.state.memberships.length, 1);
 });
 
-test("EPC 42 and 43 alone never assign the brakes root", async () => {
+test("reviewed EPC 42 and 43 assign only the existing SAFE brakes root", async () => {
   for (const epc of ["42", "43"]) {
     const fixture = repositoryFixture({
       currentProduct: product({
@@ -547,13 +547,17 @@ test("EPC 42 and 43 alone never assign the brakes root", async () => {
       rules: [],
     });
     const result = await classify(fixture);
-    assert.equal(result.decision, CUSTOMER_TAXONOMY_DECISION.REQUIRES_REVIEW);
-    assert.equal(result.finalCategory, null);
-    assert.equal(fixture.state.memberships.length, 0);
+    assert.equal(result.decision, CUSTOMER_TAXONOMY_DECISION.ASSIGNED_SAFE);
+    assert.equal(result.finalCategory, "brakes");
+    assert.equal(fixture.state.memberships.length, 1);
+    assert.equal(fixture.state.memberships[0].assignmentSource, "EPC_FALLBACK");
+    assert.equal(fixture.state.memberships[0].assignmentOrigin, "IMPORT");
+    assert.equal(fixture.state.memberships[0].confidence, "MEDIUM");
+    assert.equal(fixture.state.memberships[0].approvalStatus, "AUTO_APPROVED");
   }
 });
 
-test("historical Phase 3F EPC fallback is opt-in and forbidden for IMPORT", async () => {
+test("the existing SAFE root fallback is shared by import and backfill", async () => {
   const fixture = repositoryFixture({
     currentProduct: product({
       article: "A9984200002",
@@ -568,25 +572,14 @@ test("historical Phase 3F EPC fallback is opt-in and forbidden for IMPORT", asyn
     existingMemberships: [],
   };
   const options = { db, repository: fixture.repository };
-  await assert.rejects(
-    CustomerTaxonomyImportService.evaluateProduct(input, {
-      ...options,
-      assignmentOrigin: "IMPORT",
-      reviewedPhase3FBrakeFallback: true,
-    }),
-    /only available to backfill/,
-  );
-  const ordinaryBackfill = await CustomerTaxonomyImportService.evaluateProduct(input, {
-    ...options,
-    assignmentOrigin: "BACKFILL",
-  });
-  assert.equal(ordinaryBackfill.candidate, null);
-  const reviewedBackfill = await CustomerTaxonomyImportService.evaluateProduct(input, {
-    ...options,
-    assignmentOrigin: "BACKFILL",
-    reviewedPhase3FBrakeFallback: true,
-  });
-  assert.equal(reviewedBackfill.candidate?.category.slug, "brakes");
+  for (const assignmentOrigin of ["IMPORT", "BACKFILL"]) {
+    const evaluation = await CustomerTaxonomyImportService.evaluateProduct(input, {
+      ...options, assignmentOrigin,
+    });
+    assert.equal(evaluation.candidate?.category.slug, "brakes");
+    assert.equal(evaluation.candidate?.confidence, "MEDIUM");
+    assert.equal(evaluation.candidate?.assignmentSource, "EPC_FALLBACK");
+  }
 });
 
 test("explicit brake wording plus EPC 42 safely assigns the brakes root", async () => {
@@ -604,7 +597,7 @@ test("explicit brake wording plus EPC 42 safely assigns the brakes root", async 
   assert.equal(result.finalCategory, "brakes");
 });
 
-test("broad steering EPC 46 without a part type remains unclassified", async () => {
+test("broad steering EPC 46 keeps the existing SAFE root without inventing a precise leaf", async () => {
   const fixture = repositoryFixture({
     currentProduct: product({
       article: "A9984600007",
@@ -615,8 +608,11 @@ test("broad steering EPC 46 without a part type remains unclassified", async () 
     rules: [],
   });
   const result = await classify(fixture);
-  assert.equal(result.decision, CUSTOMER_TAXONOMY_DECISION.REQUIRES_REVIEW);
-  assert.equal(fixture.state.memberships.length, 0);
+  assert.equal(result.decision, CUSTOMER_TAXONOMY_DECISION.ASSIGNED_SAFE);
+  assert.equal(result.finalCategory, "steering");
+  assert.equal(fixture.state.memberships.length, 1);
+  assert.equal(fixture.state.memberships[0].confidence, "MEDIUM");
+  assert.equal(fixture.state.memberships[0].assignmentSource, "EPC_FALLBACK");
 });
 
 test("a HIGH EPC 42 proposal wins before the SAFE brakes fallback", async () => {

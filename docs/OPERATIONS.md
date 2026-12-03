@@ -114,3 +114,13 @@ repository entry point only during an approved release.
 
 Live paths remain unchanged. This PR performs no migration, configuration move,
 PM2 restart or production deployment.
+
+The first consolidation CI exposed seven expectations left from classification
+proposals that release `6ed1394` had deliberately excluded. The import service is
+identical to existing main and the live API; the detector adds only the approved
+glass changes. Tests now protect that baseline: existing SAFE brakes/steering
+roots and battery detection, real resolver behavior, glass and manual protection.
+No tests are skipped and no classification implementation is changed to make CI
+pass. The proposed precise part rules, rear-lamp/bumper-trim recognition and extra
+veto policy remain separate unfinished work; their original specifications remain
+in the preserved source history at `e986a93`.
