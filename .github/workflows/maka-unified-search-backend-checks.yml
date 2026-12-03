@@ -2,8 +2,7 @@ name: MAKA website shared article search
 on:
   push:
     branches:
-      - feat/maka-unified-search-backend-2026-10-27
-      - feature/mobile-storefront-api-2026-11-28
+      - main
   pull_request:
     branches:
       - main
@@ -34,6 +33,8 @@ jobs:
       MAKA_ARRIVALS_TEST_PORT: "55449"
       MAKA_ARRIVALS_TEST_USER: maka_arrivals_ci
       MAKA_ARRIVALS_TEST_PASSWORD: maka_ci_only
+      # The existing journal suite deliberately permits only this disposable port.
+      SITE_JOURNAL_TEST_DATABASE_URL: postgresql://maka_arrivals_ci:maka_ci_only@127.0.0.1:55439/maka_arrivals_test
     runs-on: ubuntu-latest
     services:
       arrivals-postgres:
@@ -44,6 +45,7 @@ jobs:
           POSTGRES_DB: maka_arrivals_test
         ports:
           - 55449:5432
+          - 55439:5432
         options: >-
           --health-cmd "pg_isready -U maka_arrivals_ci -d maka_arrivals_test"
           --health-interval 5s
@@ -56,6 +58,25 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Versioned production processes and ownership
+        run: |
+          node --check ops/runtime-config.cjs
+          node --check ops/ecosystem.config.cjs
+          node --check ops/check-runtime.mjs
+          node --check scripts/run-audited-stage-job.mjs
+          node --check scripts/run-production-txt-stage-job.mjs
+          node --check maka-txt-production-http-4012.mjs
+          node --check maka-txt-inquiry-telegram-worker-v2.mjs
+          npm run test:runtime
+      - name: Released Telegram, order email and visit journal regressions
+        run: |
+          node --test --test-concurrency=1 \
+            src/services/TelegramReleaseParity.test.js \
+            src/services/TelegramSpecialOrder.test.js \
+            src/services/VinTelegramDeliveryScheduler.test.js \
+            src/services/OrderEmailNotificationService.test.js \
+            src/services/OrderCreatedEmail.test.js \
+            src/services/SiteVisitJournal.test.js
       - name: Catalogue, private photo queue and committed arrivals
         run: |
           node --check src/services/ProductArrivalService.js

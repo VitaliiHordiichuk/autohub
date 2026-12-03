@@ -1,32 +1,48 @@
-# MAKA development and release policy
+# MAKA development and releases
 
-GitHub is the canonical source of application code. This integration preserves the synchronized backend tree from `eed85930daeac8a90241912e5a20cc894d609ab8`. Existing source branches and backups are retained. Publication through the GitHub connector may produce a different commit SHA; the published tree must match the reviewed local tree exactly.
+GitHub is the source of application code. Use short `feature/<topic>` or
+`fix/<topic>` branches from current `main` and open PRs to `main`. Publishing or
+merging code does not deploy it or apply migrations.
 
 ## Everyday work
 
-1. Start a short `feature/<topic>` or `fix/<topic>` branch from current GitHub `main`. Keep one logical change per PR. Do not edit source directly on VPS.
-2. Commit locally, run checks relevant to the change, publish a new branch without force, and open a PR to `main`. Codex should report the commit, validation and remaining limitations.
-3. Keep unfinished changes in draft PRs with explicit blockers. Never treat a green unit-test job as proof of a migration or live worker rollout.
-4. Merge only after approval and required checks. Preserve relevant history; do not force-push shared branches. Delete a replaced branch only after checking for unique commits and obtaining approval.
+1. Fetch main, preserve local work, then create a branch. Keep one logical change
+   per PR. Do not edit production source or copy whole server folders into Git.
+2. Run relevant existing checks and require **Backend regression checks** before
+   merge. Review migrations, access control, import behavior and worker ownership.
+3. Merge after approval. Do not force-push shared branches. Preserve branches with
+   unique commits; retirement of old PRs/branches requires separate confirmation.
+4. Create an immutable release tag from the approved main commit. Record the
+   exact Backend/Frontend SHA pair, lockfile hashes, Node version and migration needs.
+5. Prepare a new immutable release directory, verify it, then promote only after
+   deployment approval. Keep one previous verified release and its configuration.
 
-## Main and release gates
+## Processes and data
 
-`main` is intended to contain reviewed, releasable code; this document does not assert that current main matches the running VPS. Branch protection is currently absent and has NOT been changed. After approval, configure PR-only changes, one review, required current checks, no force pushes and no deletions. Recommended check names: Backend `Backend regression checks`; Frontend `Frontend tests, types, production build` (plus any existing checks required by the team). Never make a path-filtered workflow an unconditional required check unless it always runs.
+The six roles and their single-owner flags are defined in
+[`ops/runtime-config.cjs`](../ops/runtime-config.cjs). Backend processes use one
+reviewed Backend checkout; Frontend uses its own pinned checkout. The read-only
+`npm run runtime:check` validates the proposed paths before any approved switch.
+See [OPERATIONS.md](OPERATIONS.md) for private configuration and rollback.
 
-Release flow: `feature/fix → PR → main → immutable release → production`. After an approved merge, record a backend/frontend commit pair in a release manifest and create an annotated, unique tag such as `maka-YYYYMMDD.N` in each repository. Tags identify reviewed commits and must never move. Record the lockfile hashes, Node version, migration ledger expectations, runtime owner variables, build configuration and previous release pair. Do not store environment values containing secrets.
+The HTTP API does not start EMAIL, polling, notification or retention schedulers.
+The latest-only worker owns EMAIL imports; legacy scheduling stays disabled.
+Retention and TXT/VIN delivery have separate owners. Never start a second bot
+with the same token. Keep secrets, DB files, uploaded TXT, photo originals and
+public photo URLs outside release directories and outside Git.
 
-Prepare each VPS release in a new immutable directory from the GitHub tags, install from lockfiles and build Frontend with the reviewed public API origin. Before a separately approved deployment, validate the DB backup and migration plan, read-only smoke checks, worker ownership and rollback. Promotion of process paths, symlinks or PM2 configuration requires a separate deployment task; CI must not deploy or access production secrets.
+CI uses Node 24, locked dependencies and disposable test resources. It has no
+production credentials and cannot deploy, import, send messages, delete uploads
+or run production migrations. Branch protection should require the always-running
+checks; do not make a path-filtered optional job unconditionally required.
 
-## Rollback
+Database rollback is separate from code rollback. Do not automatically run DOWN
+migrations, move tags, reset history or delete active source files.
 
-Retain the previous release directories and the exact backend/frontend commit pair. After approval, switch the application and worker paths back together and restore the previous nonsecret owner configuration. Do not reset Git history or move tags. Database rollback is separate: assess migration compatibility before promotion; use reviewed forward fixes or a verified restore plan. Never blindly run DOWN migrations or delete active TXT/source files. Turning off a new feature does not undo already committed database changes.
+## Consolidation
 
-## Existing integration: not yet approved for main
-
-The consolidated integration remains draft until its CI is green and these release-sensitive areas are reviewed: real EMAIL/XLSX import on a disposable full-schema database, linked-customer pricing and authenticated checkout, live-bot parity without multiple polling owners, TXT/outbox/cleanup end-to-end and migration/rollback compatibility. Previous focused local tests and the successful Frontend build are recorded in the synchronization report; they are not repeated as a full audit here. No cleanup worker or feature flag is enabled by publishing a branch.
-
-Backend runtime ownership is specified in [local-sync-workers.md](https://github.com/VitaliiHordiichuk/autohub/blob/integration/maka-consolidated-2026-11-14/docs/local-sync-workers.md): latest-only EMAIL vs explicit legacy owner, API vs dedicated retention, and separate TXT outbox. The latest EMAIL and standalone retention launchers are already committed; no additional VPS source copying is needed based on the completed synchronization. VPS-only migration 124 duplicates tracked migration 131. Prior VPS source divergences were intentionally excluded because they remove reviewed GitHub fixes. Runtime environment files, secrets and existing PM2 configuration remain external and unchanged.
-
-## Superseded work
-
-PR19 (Backend) and PR32 (Frontend) are included in the integration. Propose closing them as superseded only after verifying the new PR heads and preserving their branches; no closure or deletion is performed automatically. Original local branches and backup/stash refs remain recovery points. Branches with commits absent from the integration must be preserved and reviewed separately.
+The 2026-12-03 baseline retains published source history and restores the two
+VPS-only TXT child-process launchers. It does not move production directories or
+restart services. Old PRs #19, #20 and #21 must be checked against the final
+integration by commit ancestry before retirement. Remaining unverified behavior
+must stay explicitly gated; a green unit job is not production rollout approval.

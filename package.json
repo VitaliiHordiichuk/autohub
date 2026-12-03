@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "runtime:check": "node ops/check-runtime.mjs",
+    "test:runtime": "node --test tests/runtime-config.test.mjs src/services/EmailImportScheduler.test.js src/services/DataRetentionScheduler.test.js",
     "preview:catalog": "node scripts/start-readonly-catalog-preview.mjs",
     "test": "node scripts/test/run-isolated-tests.mjs",
     "test:isolated": "node scripts/test/run-isolated-tests.mjs",

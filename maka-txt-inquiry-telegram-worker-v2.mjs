@@ -1,6 +1,7 @@
 import { readFileSync, lstatSync } from "node:fs";
 
 const tokenFile =
+  process.env.MAKA_TELEGRAM_ENV_FILE ||
   "/home/ubuntu/maka-bot-identity-preview-20261105/.env";
 
 const stat = lstatSync(tokenFile);
