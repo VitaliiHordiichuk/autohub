@@ -124,3 +124,20 @@ No tests are skipped and no classification implementation is changed to make CI
 pass. The proposed precise part rules, rear-lamp/bumper-trim recognition and extra
 veto policy remain separate unfinished work; their original specifications remain
 in the preserved source history at `e986a93`.
+
+## Account history synchronization
+
+Migration `138_account_search_history` creates a separate per-user personal search
+history and copies the latest existing authenticated searches from the last
+30 days (at most 50 per user). It does not modify analytics, orders or products.
+The API records personal searches for every signed-in role independently of the
+existing analytics exclusion for staff. Search-history PUT and all viewed-history
+calls validate the frontend's expected account ID against the session. Viewed
+history is available to all signed-in roles and retains its 12-product limit.
+Both histories expire after 30 days; the existing Retention service includes the
+new table. Apply the migration before the API/Frontend release; reload Retention
+when idle to load the additional cleanup rule. No EMAIL or bot change is needed.
+
+Run `node scripts/test/run-account-history-tests.mjs` for a synthetic temporary
+PostgreSQL cluster and targeted migration/API/concurrency/analytics checks.
+This runner never loads `.env` or connects to an existing database.
