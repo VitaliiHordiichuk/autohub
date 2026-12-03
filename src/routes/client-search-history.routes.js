@@ -5,3 +5,4 @@ import { getClientSearchHistory } from "../controllers/client-search-history.con
 export const clientSearchHistoryRouter=Router();
 clientSearchHistoryRouter.use(requireAuth);
 clientSearchHistoryRouter.get("/",getClientSearchHistory);
+clientSearchHistoryRouter.put("/",getClientSearchHistory);

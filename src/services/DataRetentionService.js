@@ -59,6 +59,7 @@ const abandonedCart = `t.user_id IS NULL
 // stock movements and review decisions) are deliberately absent.
 const searchHistoryPredicate = age('t.created_at', RETENTION_POLICY.searchDays);
 const rules = [
+  ['account_search_history', age('t.created_at', RETENTION_POLICY.searchDays)],
   ['client_recently_viewed_products', age('t.viewed_at', RETENTION_POLICY.recentlyViewedDays)],
   ['search_events', searchHistoryPredicate],
   ['funnel_events', age('t.created_at', RETENTION_POLICY.funnelDays)],

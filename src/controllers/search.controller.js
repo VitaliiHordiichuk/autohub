@@ -7,6 +7,16 @@ import { PublicSearchSuggestionRepository } from "../repositories/PublicSearchSu
 import { cleanPublicSearchQuery } from "../services/PublicSearchQuery.js";
 import { OfferService } from "../services/OfferService.js";
 import { PublicAvailabilityContextService } from "../services/PublicAvailabilityContextService.js";
+import { ClientSearchHistoryRepository } from "../repositories/ClientSearchHistoryRepository.js";
+
+async function rememberPersonalSearch(req,query,searchResult){
+  if(!req.auth?.userId||/prefetch/i.test(String(req.headers?.purpose||req.headers?.['sec-purpose']||'')))return;
+  try{
+    await ClientSearchHistoryRepository.remember({userId:req.auth.userId,query,
+      found:searchResult.found===true,searchedArticle:searchResult.searchedArticle??null,
+      productId:searchResult.exactProduct?.id??null});
+  }catch(error){console.error('Personal search history recording failed:',error);}
+}
 
 export async function searchByText(req, res) {
   const query = cleanPublicSearchQuery(req.query.q);
@@ -37,6 +47,7 @@ export async function searchByText(req, res) {
       })) };
     });
     // Pagination continues the same search instead of creating another event.
+    if(matches.pagination.page===1)await rememberPersonalSearch(req,query,{found:matches.pagination.total>0});
     if (matches.pagination.page === 1) await SearchAnalyticsService.recordSearch({
       req, article: query, requestedLocale: locale,
       searchResult: { normalized: query.toLowerCase(), rule: "TEXT", found: matches.pagination.total > 0 },
@@ -101,6 +112,7 @@ async function respondToArticle(
     });
     const {searchResult,publicResult,productCard,familyCards,response}=result;
     if(recordAnalytics){
+      await rememberPersonalSearch(req,article,searchResult);
       await SearchAnalyticsService.recordSearch({
         req,article,searchResult,requestedLocale,
         ...(result.found?{publicResult,analyticsResult:{
