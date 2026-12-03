@@ -2,24 +2,111 @@ name: MAKA website shared article search
 on:
   push:
     branches:
-      - feat/maka-unified-search-backend-2026-10-27
+      - main
   pull_request:
     branches:
       - main
   workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-checks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
+    name: Backend regression checks
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      DOTENV_CONFIG_PATH: /dev/null
+      DB_HOST: 127.0.0.1
+      DB_PORT: "1"
+      DB_NAME: maka_ci_test
+      DB_USER: none
+      DB_PASSWORD: none
+      BACKGROUND_JOBS_ENABLED: "false"
+      EMAIL_IMPORT_SCHEDULER_ENABLED: "false"
+      TELEGRAM_BOT_POLLING_ENABLED: "false"
+      # Disposable CI database; these credentials never access a real environment.
+      MAKA_ARRIVALS_TEST_PORT: "55449"
+      MAKA_ARRIVALS_TEST_USER: maka_arrivals_ci
+      MAKA_ARRIVALS_TEST_PASSWORD: maka_ci_only
+      # The existing journal suite deliberately permits only this disposable port.
+      SITE_JOURNAL_TEST_DATABASE_URL: postgresql://maka_arrivals_ci:maka_ci_only@127.0.0.1:55439/maka_arrivals_test
     runs-on: ubuntu-latest
+    services:
+      arrivals-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: maka_arrivals_ci
+          POSTGRES_PASSWORD: maka_ci_only
+          POSTGRES_DB: maka_arrivals_test
+        ports:
+          - 55449:5432
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U maka_arrivals_ci -d maka_arrivals_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Versioned production processes and ownership
+        run: |
+          node --check ops/runtime-config.cjs
+          node --check ops/ecosystem.config.cjs
+          node --check ops/check-runtime.mjs
+          node --check scripts/run-audited-stage-job.mjs
+          node --check scripts/run-production-txt-stage-job.mjs
+          node --check maka-txt-production-http-4012.mjs
+          node --check maka-txt-inquiry-telegram-worker-v2.mjs
+          npm run test:runtime
+      - name: Released Telegram, order email and visit journal regressions
+        run: |
+          node --test --test-concurrency=1 \
+            src/services/TelegramReleaseParity.test.js \
+            src/services/TelegramSpecialOrder.test.js \
+            src/services/VinTelegramDeliveryScheduler.test.js \
+            src/services/OrderEmailNotificationService.test.js \
+            src/services/OrderCreatedEmail.test.js \
+            src/services/SiteVisitJournal.test.js
+      - name: Catalogue, private photo queue and committed arrivals
+        run: |
+          node --check src/services/ProductArrivalService.js
+          node --check src/routes/admin-arrivals.routes.js
+          node --test --test-concurrency=1 tests/public-catalog-global-listing.test.js tests/public-catalog-directions.test.js tests/product-arrivals-access.test.js tests/product-arrivals.integration.test.js tests/customer-glass-catalog.integration.test.js
+          node --test src/services/MercedesGlassClassification.test.js
       - run: |
           node --check src/controllers/search.controller.js
           node --check src/controllers/makatron-search-bridge.controller.js
           node --check src/services/WebsiteArticleSearchService.js
           node --check src/services/WebsiteStaffPricingService.js
+          node --check src/scripts/maka-latest-email-price-worker.mjs
+          node --check src/scripts/maka-data-retention-worker.mjs
+          node --check src/services/ImportService.js
+          node --check src/services/ImportReviewService.js
           node --test src/controllers/search.controller.test.js src/controllers/makatron-search-bridge.controller.test.js src/services/WebsiteArticleSearchService.test.js src/services/WebsiteStaffPricingService.test.js
+      - name: Classification, import, price and worker ownership regressions
+        run: |
+          node --test \
+            src/services/CustomerTaxonomyImportService.test.js \
+            src/services/CustomerTaxonomyImportAttemptService.test.js \
+            src/services/CustomerTaxonomyUncategorizedBackfillService.test.js \
+            src/services/CustomerProductTypeDetector.precise-unclassified.test.js \
+            src/services/CustomerTaxonomyClassification2026.test.js \
+            src/services/PrivateCostImportService.test.js \
+            src/services/ImportFileParserService.test.js \
+            src/services/ImportNumericService.test.js \
+            src/services/CustomerPricingService.test.js \
+            src/services/WarehousePricingService.test.js \
+            src/services/EmailImportScheduler.test.js \
+            src/services/DataRetentionScheduler.test.js \
+            src/services/SpecialOrderPublicSearchService.test.js \
+            src/services/SpecialOrderInquiryOutbox.test.js

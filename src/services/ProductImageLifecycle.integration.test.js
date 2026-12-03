@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { pool } from '../config/db.js';
 import { ProductImageService, processProductImageRecord, processMerchantImageRecord } from './ProductImageService.js';
-import { IMAGE_SLOTS, rememberOriginal, resolvePublishedImage } from './ProductImageLifecycle.js';
+import { IMAGE_SLOTS, isPreservedPublishedAlias, rememberOriginal, resolvePublishedImage } from './ProductImageLifecycle.js';
 import { collectProductImageGarbage } from './ProductImageGarbageCollector.js';
 import { createProductMediaRouter } from '../routes/product-media.routes.js';
 
@@ -328,4 +328,137 @@ test('Merchant-only backfill uses the same verified atomic lifecycle and does no
   assert.equal((await storage.read(updated.merchant_storage_key_1500)).toString(), 'merchant-only');
   assert.equal(uploads.length, 1);
   assert.equal((await processMerchantImageRecord(row.id, pool, { storage })).skipped, 'already_has_merchant');
+});
+
+test('opt-in publication preserves every existing public URL and photo identity while changed bytes remain immutable and deduplicated', async () => {
+  await run('before');
+  const before = await current();
+  const urls = image => Object.fromEntries(['url', 'original_url', ...IMAGE_SLOTS.map(slot => slot.url)].map(field => [field, image[field]]));
+  const photoCount = Number((await pool.query('SELECT count(*) FROM product_images')).rows[0].count);
+  let photoInserts = 0;
+  const db = faultPool((sql, args, session) => {
+    if (/INSERT\s+INTO\s+product_images\b/i.test(sql)) photoInserts++;
+    return session.query(sql, args);
+  });
+  const process = async () => output('after');
+  await processProductImageRecord(row.id, db, { storage, process, preservePublicUrls: true });
+  const after = await current();
+  assert.equal(after.id, before.id);
+  assert.equal(after.original_storage_key, before.original_storage_key);
+  assert.deepEqual(urls(after), urls(before), 'public URL bytes are unchanged, including the old Merchant hash');
+  assert.equal(Number((await pool.query('SELECT count(*) FROM product_images')).rows[0].count), photoCount);
+  assert.equal(photoInserts, 0);
+  for (const slot of IMAGE_SLOTS) {
+    assert.notEqual(after[slot.key], before[slot.key], slot.role);
+    const ledger = (await pool.query('SELECT * FROM product_image_objects WHERE storage_key=$1', [after[slot.key]])).rows[0];
+    assert.equal(ledger.public_url, before[slot.url]);
+    assert.equal(ledger.legacy_public, false, 'new managed derivatives remain collectable after retirement');
+    assert.equal(ledger.state, 'CURRENT');
+  }
+  const objectCount = Number((await pool.query('SELECT count(*) FROM product_image_objects WHERE image_id=$1', [row.id])).rows[0].count);
+  const putCount = uploads.length;
+  const reused = await processProductImageRecord(row.id, db, { storage, process, preservePublicUrls: true });
+  assert.equal(reused.reused, true);
+  assert.equal(uploads.length, putCount, 'identical processing creates no extra physical derivatives');
+  assert.equal(Number((await pool.query('SELECT count(*) FROM product_image_objects WHERE image_id=$1', [row.id])).rows[0].count), objectCount);
+  assert.deepEqual(urls(await current()), urls(before));
+  assert.equal(objects.get(before.original_storage_key).toString(), 'immutable original');
+});
+
+test('URL-preserving preflight rejects direct legacy URLs before status, ledger, processor or storage writes', async () => {
+  const before = await current();
+  const writes = [];
+  const db = faultPool((sql, args, session) => {
+    if (/^\s*(UPDATE|INSERT|DELETE|BEGIN|COMMIT)\b/i.test(sql)) writes.push(sql);
+    return session.query(sql, args);
+  });
+  let processed = false;
+  await assert.rejects(processProductImageRecord(row.id, db, {
+    storage, preservePublicUrls: true, process: async () => { processed = true; return output(); },
+  }), /existing published managed images/);
+  assert.deepEqual(writes, []);
+  assert.equal(processed, false);
+  assert.deepEqual(await current(), before);
+  assert.equal(uploads.length, 0);
+  assert.equal(Number((await pool.query('SELECT count(*) FROM product_image_objects WHERE image_id=$1', [row.id])).rows[0].count), 0);
+});
+
+test('retained URLs require the correct host, image, role and an actually published historical alias', async () => {
+  await run();
+  const before = await current();
+  const mutations = [
+    before.merchant_url_1500.replace('maka.example.test', 'another.example.test'),
+    before.merchant_url_1500.replace(`/${row.id}/`, `/${Number(row.id) + 1}/`),
+    before.merchant_url_1500.replace('/merchant-1500/', '/site-1500/'),
+    before.merchant_url_1500.replace(/\/[a-f0-9]{64}\.webp$/, `/${'f'.repeat(64)}.webp`),
+    before.merchant_url_1500 + '?token=not-an-alias',
+  ];
+  for (const candidate of mutations) {
+    await pool.query('UPDATE product_images SET merchant_url_1500=$2 WHERE id=$1', [row.id, candidate]);
+    const writes = [];
+    const db = faultPool((sql, args, session) => {
+      if (/^\s*(UPDATE|INSERT|DELETE|BEGIN|COMMIT)\b/i.test(sql)) writes.push(sql);
+      return session.query(sql, args);
+    });
+    await assert.rejects(processProductImageRecord(row.id, db, { storage, process: async () => output('after'), preservePublicUrls: true }), /existing published managed images/);
+    assert.deepEqual(writes, []);
+    assert.equal(uploads.length, 5);
+  }
+  await pool.query('UPDATE product_images SET merchant_url_1500=$2 WHERE id=$1', [row.id, before.merchant_url_1500]);
+  await pool.query('UPDATE product_image_objects SET published_at=NULL WHERE storage_key=$1', [before.merchant_storage_key_1500]);
+  await assert.rejects(processProductImageRecord(row.id, pool, { storage, process: async () => output('after'), preservePublicUrls: true }), /existing published managed images/);
+  assert.deepEqual(await current(), before);
+});
+
+test('retained Merchant aliases return changed bytes directly with actual ETags; unrelated historical aliases keep their redirects', async () => {
+  await run('oldest'); const oldest = await current();
+  await run('before'); const before = await current();
+  await processProductImageRecord(row.id, pool, { storage, process: async () => output('after'), preservePublicUrls: true });
+  const after = await current();
+  const actualHash = (await pool.query('SELECT sha256 FROM product_image_objects WHERE storage_key=$1', [after.merchant_storage_key_1500])).rows[0].sha256;
+  const oldHash = new URL(before.merchant_url_1500).pathname.split('/').pop().replace('.webp', '');
+  const resolved = await resolvePublishedImage(pool, row.id, 'merchant-1500', oldHash);
+  assert.equal(isPreservedPublishedAlias(resolved, row.id, 'merchant-1500', oldHash), true);
+  assert.equal(isPreservedPublishedAlias({ ...resolved, current_role: 'site-1500' }, row.id, 'merchant-1500', oldHash), false);
+  assert.equal(isPreservedPublishedAlias({ ...resolved, current_object_image_id: Number(row.id) + 1 }, row.id, 'merchant-1500', oldHash), false);
+  const app = express(); app.use('/api/product-media', createProductMediaRouter({ db: pool, storageFactory: () => storage }));
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const url = base + new URL(before.merchant_url_1500).pathname;
+  try {
+    const response = await fetch(url, { redirect: 'manual' });
+    assert.equal(response.status, 200); assert.equal(response.headers.get('location'), null);
+    assert.equal(response.headers.get('etag'), `"${actualHash}"`);
+    assert.equal(response.headers.get('cache-control'), 'public, no-cache, must-revalidate');
+    assert.equal(await response.text(), 'after:clean');
+    const head = await fetch(url, { method: 'HEAD', redirect: 'manual' });
+    assert.equal(head.status, 200); assert.equal(head.headers.get('etag'), `"${actualHash}"`);
+    assert.equal(Number(head.headers.get('content-length')), Buffer.byteLength('after:clean'));
+    const matching = await fetch(url, { headers: { 'If-None-Match': `W/"${actualHash}"`, 'Cache-Control': 'no-cache' } });
+    assert.equal(matching.status, 304); assert.equal(await matching.text(), '');
+    const stale = await fetch(url, { headers: { 'If-None-Match': `"${oldHash}"` } });
+    assert.equal(stale.status, 200); assert.equal(await stale.text(), 'after:clean');
+    const unrelated = await fetch(base + new URL(oldest.merchant_url_1500).pathname, { redirect: 'manual' });
+    assert.equal(unrelated.status, 302);
+    assert.equal(unrelated.headers.get('location'), `/api/product-media/${row.id}/merchant-1500/${actualHash}.webp`);
+    const unknown = await fetch(`${base}/api/product-media/${row.id}/merchant-1500/${'f'.repeat(64)}.webp`);
+    assert.equal(unknown.status, 404);
+    const read = storage.read;
+    storage.read = async key => key === after.merchant_storage_key_1500 ? Buffer.from('corrupt') : read(key);
+    const corrupt = await fetch(url); assert.equal(corrupt.status, 503); assert.equal(corrupt.headers.get('cache-control'), 'no-store');
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('URL-preserving mode also retains existing published hashed storefront URLs instead of converting them to current.webp', async () => {
+  await run('before');
+  const first = await current();
+  for (const slot of IMAGE_SLOTS.slice(0, 4)) {
+    const publicUrl = (await pool.query('SELECT public_url FROM product_image_objects WHERE storage_key=$1', [first[slot.key]])).rows[0].public_url;
+    await pool.query(`UPDATE product_images SET ${slot.url}=$2 WHERE id=$1`, [row.id, publicUrl]);
+  }
+  await pool.query('UPDATE product_images SET url=processed_url_1600 WHERE id=$1', [row.id]);
+  const before = await current();
+  await processProductImageRecord(row.id, pool, { storage, process: async () => output('after'), preservePublicUrls: true });
+  const after = await current();
+  for (const field of ['url', ...IMAGE_SLOTS.map(slot => slot.url)]) assert.equal(after[field], before[field]);
 });

@@ -35,6 +35,45 @@ export function stableSiteImageUrl(imageId, role, base = deliveryBase()) {
   return `${base}/${imageId}/${role}/current.webp`;
 }
 
+// This is deliberately a separate opt-in preflight. Direct R2 URLs cannot be
+// preserved by our delivery router, and an unregistered hash must never become
+// an alias merely because somebody put it into a product_images column.
+export async function preservedManagedImageUrls(db, row) {
+  const base = deliveryBase();
+  const failure = () => new Error('Preserving public URLs requires existing published managed images');
+  if (!base || row.display_mode !== 'PROCESSED'
+    || row.url !== row.processed_url_1600 || row.storage_key !== row.processed_storage_key_1600) throw failure();
+  const urls = {};
+  for (const slot of IMAGE_SLOTS) {
+    const url = row[slot.url];
+    if (!row[slot.key] || typeof url !== 'string') throw failure();
+    const stable = stableSiteImageUrl(row.id, slot.role, base);
+    const hash = /\/([a-f0-9]{64})\.webp$/.exec(url)?.[1];
+    if (url !== stable && (!hash || url !== managedImageUrl(row.id, slot.role, hash, base))) throw failure();
+    urls[slot.role] = url;
+  }
+  const published = await db.query(`SELECT storage_key,role,sha256,state,public_url,published_at
+    FROM product_image_objects WHERE image_id=$1 AND published_at IS NOT NULL`, [row.id]);
+  for (const slot of IMAGE_SLOTS) {
+    if (!published.rows.some(object => object.storage_key === row[slot.key]
+      && object.role === slot.role && object.state === 'CURRENT'
+      && /^[a-f0-9]{64}$/.test(object.sha256 || ''))) throw failure();
+    const url = urls[slot.role];
+    if (url === stableSiteImageUrl(row.id, slot.role, base)) continue;
+    const hash = /\/([a-f0-9]{64})\.webp$/.exec(url)[1];
+    if (!published.rows.some(object => object.role === slot.role && object.sha256 === hash
+      && object.public_url === url)) throw failure();
+  }
+  return urls;
+}
+
+export function isPreservedPublishedAlias(image, imageId, role, hash) {
+  const expected = managedImageUrl(imageId, role, hash);
+  return Boolean(expected && image.sha256 !== hash && Number(image.current_image_id) === Number(imageId)
+    && Number(image.current_object_image_id) === Number(imageId) && image.current_role === role
+    && image.public_url === expected && image.requested_public_url === expected);
+}
+
 /**
  * Resolve a stable storefront URL to the latest published image object.
  * Never expose unpublished bytes, unknown roles, or direct R2 paths.
@@ -155,7 +194,9 @@ export async function publishObjects(db, row, variants) {
   await db.query(`UPDATE product_image_objects SET state='RETIRED',delete_after=NOW()+INTERVAL '7 days'
     WHERE image_id=$1 AND role=ANY($3::text[]) AND state='CURRENT' AND NOT(storage_key=ANY($2::text[]))`, [row.id, keys, roles]);
   for (const item of variants) {
-    const controlled = /\/api\/product-media\/\d+\/(site|merchant)-\d+\/[a-f0-9]{64}\.webp$/.test(item.url);
+    const retainedStable = item.preservePublicUrl === true
+      && item.url === stableSiteImageUrl(row.id, item.role);
+    const controlled = retainedStable || /\/api\/product-media\/\d+\/(site|merchant)-\d+\/[a-f0-9]{64}\.webp$/.test(item.url);
     await db.query(`UPDATE product_image_objects SET state='CURRENT',published_at=COALESCE(published_at,NOW()),
       public_url=$2,legacy_public=legacy_public OR $3,delete_after=NULL,last_error=NULL WHERE storage_key=$1`,
     [item.key, item.url, !controlled]);
@@ -166,7 +207,8 @@ export async function publishObjects(db, row, variants) {
 export async function resolvePublishedImage(db, imageId, role, hash) {
   const slot = IMAGE_SLOTS.find(item => item.role === role);
   if (!slot || !/^[1-9]\d{0,14}$/.test(String(imageId)) || !/^[a-f0-9]{64}$/.test(hash)) return null;
-  const result = await db.query(`SELECT current.storage_key,current.sha256,current.byte_size,current.public_url
+  const result = await db.query(`SELECT current.storage_key,current.sha256,current.byte_size,current.public_url,
+      current.image_id AS current_object_image_id,current.role AS current_role,old.public_url AS requested_public_url
     FROM product_image_objects old
     JOIN product_images image ON image.id=old.image_id
     JOIN product_image_objects current ON current.storage_key=image.${slot.key}
@@ -178,7 +220,8 @@ export async function resolvePublishedImage(db, imageId, role, hash) {
   // registered, actually published managed aliases from the durable history table.
   // current_image_id is always an active image; chained replacements are flattened.
   const archived = await db.query(`SELECT current.storage_key,current.sha256,current.byte_size,
-      current.public_url,history.current_image_id
+      current.public_url,current.image_id AS current_object_image_id,current.role AS current_role,
+      old.public_url AS requested_public_url,history.current_image_id
     FROM product_image_objects old
     JOIN product_image_replacements history ON history.old_image_id=old.image_id
     JOIN product_images image ON image.id=history.current_image_id

@@ -39,6 +39,7 @@ const migrations = [
   '106_add_smart_product_image_processing.sql',
   '108_product_image_lifecycle.sql',
   '109_product_image_replacements.sql',
+  '134_product_image_display_framing.sql',
 ];
 let started = false;
 console.log(JSON.stringify({ directory, database, host: '127.0.0.1', port, syntheticDataOnly: true }));
@@ -54,6 +55,8 @@ try {
   await run(process.execPath, ['--test', '--test-concurrency=1',
     'src/services/ProductImageLifecycle.integration.test.js',
     'src/services/ProductImageReplacement.integration.test.js',
+    'src/services/ProductPhotoStandardService.integration.test.js',
+    'src/services/ProductPhotoStandardBatch.integration.test.js',
   ], {
     ...environment, NODE_ENV: 'test', DOTENV_CONFIG_PATH: '/dev/null',
     DB_HOST: '127.0.0.1', DB_PORT: String(port), DB_NAME: database, DB_USER: user, DB_PASSWORD: '',

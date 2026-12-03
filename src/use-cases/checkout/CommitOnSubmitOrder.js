@@ -21,6 +21,7 @@ import {
   resolveFulfillmentType,
 } from "../../services/InventoryClassificationService.js";
 import { ReturnPolicyService } from "../../services/ReturnPolicyService.js";
+import { OrderEmailNotificationService } from "../../services/OrderEmailNotificationService.js";
 import { TelegramNotificationService } from "../../services/TelegramNotificationService.js";
 
 function conflict(code, issues, message = "Умови оформлення змінилися") {
@@ -123,7 +124,6 @@ export const CommitOnSubmitOrder = {
     vin = null,
     delivery = null,
     saveDeliveryProfile = false,
-    trustedTelegramCustomerUserId = null, // Server-side verified Telegram identity only.
   }) {
     const key = normalizeIdempotencyKey(idempotencyKey);
     const accepted = acceptedPriceMap(acceptedPrices);
@@ -185,7 +185,7 @@ export const CommitOnSubmitOrder = {
         }
       }
 
-      const pricingContext = await CustomerPricingService.getContext(trustedTelegramCustomerUserId ?? userId, db);
+      const pricingContext = await CustomerPricingService.getContext(userId, db);
       const validated = [];
       const issues = [];
 
@@ -269,9 +269,8 @@ export const CommitOnSubmitOrder = {
       }
 
       let customer = null;
-      const effectiveCustomerUserId = trustedTelegramCustomerUserId ?? userId;
-      if (effectiveCustomerUserId) customer = await CustomerRepository.findActiveByUserId(effectiveCustomerUserId, db);
-      const customerUserId = customer ? effectiveCustomerUserId : null;
+      if (userId) customer = await CustomerRepository.findActiveByUserId(userId, db);
+      const customerUserId = customer ? userId : null;
       const normalizedDelivery = await resolveDelivery({ delivery, userId, db });
 
       const groups = new Map();
@@ -391,7 +390,7 @@ export const CommitOnSubmitOrder = {
 
       if (customerUserId && saveDeliveryProfile && delivery) {
         await UserDeliveryProfileRepository.upsert({
-          userId: customerUserId,
+          userId,
           ...normalizedDelivery,
         }, db);
       }
@@ -417,6 +416,8 @@ export const CommitOnSubmitOrder = {
 
     if (!result.idempotentReplay) {
       for (const order of result.orders) {
+        void OrderEmailNotificationService.send({ orderId: order.id, type: "created" })
+          .catch(() => console.error("MAKA order-created email dispatch failed", { orderId: Number(order.id) }));
         const deliveryRow = result.deliveries.find(
           (entry) => Number(entry.orderId) === Number(order.id)
         );

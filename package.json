@@ -4,6 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "runtime:check": "node ops/check-runtime.mjs",
+    "test:runtime": "node --test tests/runtime-config.test.mjs src/services/EmailImportScheduler.test.js src/services/DataRetentionScheduler.test.js",
+    "preview:catalog": "node scripts/start-readonly-catalog-preview.mjs",
     "test": "node scripts/test/run-isolated-tests.mjs",
     "test:isolated": "node scripts/test/run-isolated-tests.mjs",
     "sync:return-policy-legacy": "node scripts/sync-return-policy-to-legacy.mjs",
@@ -17,6 +20,7 @@
     "customer-taxonomy:preview:phase2g1": "node scripts/preview-customer-taxonomy-phase2g1.mjs",
     "customer-taxonomy:preview:phase2g2": "node scripts/preview-customer-taxonomy-phase2g2.mjs",
     "customer-taxonomy:backfill": "node scripts/backfill-customer-taxonomy.mjs",
+    "customer-taxonomy:backfill:uncategorized": "node scripts/backfill-uncategorized-customer-taxonomy.mjs",
     "customer-taxonomy:preview:phase2g3": "node scripts/preview-customer-taxonomy-phase2g3.mjs",
     "customer-taxonomy:upgrade:phase3c-steering-pumps": "node scripts/upgrade-phase3c-steering-pumps.mjs",
     "customer-taxonomy:backfill:phase3f5-brakes": "node scripts/backfill-phase3f5-brakes.mjs",

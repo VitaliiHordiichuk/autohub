@@ -1,11 +1,11 @@
 import { pool } from "../config/db.js";
 import { isCustomerTaxonomyPublicEnabled } from "../config/featureFlags.js";
-import { OfferService } from "./OfferService.js";
+import { eligiblePublicOffers, OfferService } from "./OfferService.js";
 import { ProductPlaceholderService } from "./ProductPlaceholderService.js";
 import { PublicProductImageService } from "./PublicProductImageService.js";
 import { publicProductName } from "./ProductNameService.js";
 import { parsePublicPage } from "../utils/publicPagination.js";
-import { CATALOG_DIRECTIONS, catalogDirection } from "./CatalogDirections.js";
+import { CATALOG_DIRECTIONS, catalogDirection, buildCatalogNavigationGroups } from "./CatalogDirections.js";
 
 function localizedName(row, locale) {
   if (locale === "en") return row.name_en || row.name;
@@ -156,12 +156,27 @@ export const PublicCatalogService = {
     if (!isCustomerTaxonomyPublicEnabled()) return [];
     locale = publicLocale(locale);
     const tree = await this.getTree(locale, db);
-    const rootsBySlug = new Map(tree.map((root) => [root.slug, root]));
+    const rootsBySlug = new Map();
+    const index = category => { rootsBySlug.set(category.slug, category); category.children.forEach(index); };
+    tree.forEach(index);
     return CATALOG_DIRECTIONS.map((direction) => {
-      const roots = direction.roots.map((slug) => rootsBySlug.get(slug));
-      if (roots.some((root) => !root || root.isVirtual)) {
+      const sourceRoots = direction.roots.map((slug) => rootsBySlug.get(slug));
+      if (!direction.optionalRoots && sourceRoots.some((root) => !root || root.isVirtual)) {
         throw new Error(`Customer catalog direction has an unavailable root: ${direction.slug}`);
       }
+      const excluded = new Set(direction.excludeSubtrees || []);
+      const scopedSubgroupSlugs = [];
+      const prune = category => {
+        if (excluded.has(category.slug)) return null;
+        const children = category.children.map(prune).filter(Boolean);
+        const removed = category.children.reduce((sum, child) => sum + child.productCount, 0)
+          - children.reduce((sum, child) => sum + child.productCount, 0);
+        if (removed > 0) scopedSubgroupSlugs.push(category.slug);
+        return { ...category, children, productCount: category.productCount - removed,
+          name: excluded.size && category.slug === "body-glass"
+            ? ({ uk: "Кузов", ru: "Кузов", en: "Body" })[locale] : category.name };
+      };
+      const roots = sourceRoots.filter(root => root && !root.isVirtual).map(prune).filter(Boolean);
       const subgroups = [];
       const addSubgroups = (category, depth, rootSlug) => {
         subgroups.push({
@@ -178,11 +193,16 @@ export const PublicCatalogService = {
       return {
         slug: direction.slug,
         name: direction.names[locale],
-        rootSlugs: direction.roots,
+        rootSlugs: roots.map(root => root.slug),
         rootIds: roots.map((root) => root.id),
         // A product has at most one approved primary membership (DB unique index).
         productCount: roots.reduce((count, root) => count + root.productCount, 0),
         subgroups,
+        ...(direction.forceDirectionRoute ? { forceDirectionRoute: true } : {}),
+        ...(excluded.size ? { excludedSubtreeSlugs: [...excluded], scopedSubgroupSlugs } : {}),
+        ...(direction.navigationGroups ? {
+          navigationGroups: buildCatalogNavigationGroups(direction, roots, locale),
+        } : {}),
       };
     });
   },
@@ -291,26 +311,45 @@ export const PublicCatalogService = {
     slug, locale = "uk", page = 1, query = "", availability = "all",
     minPrice = null, maxPrice = null, sort = "default", pricingContext = null,
     availabilityContext = null, directionSlug = null, subgroupSlug = null,
+    listing = null,
   }, db = pool) {
     locale = publicLocale(locale);
     const normalizedPage = parsePublicPage(page);
     if (normalizedPage === null) return null;
+    const isGlobalListing = listing === "all" || listing === "new-arrivals";
+    const isNewArrivals = listing === "new-arrivals";
+    const isPartsListing = listing === "all";
     const useCustomerTaxonomy = isCustomerTaxonomyPublicEnabled();
-    const isDirection = directionSlug !== null;
+    const isDirection = !isGlobalListing && directionSlug !== null;
     if (isDirection && (!useCustomerTaxonomy || !catalogDirection(directionSlug))) return null;
     const direction = isDirection
       ? (await this.getDirections(locale, db)).find((item) => item.slug === directionSlug)
       : null;
+    const navigationGroup = subgroupSlug
+      ? direction?.navigationGroups?.find((item) => item.slug === subgroupSlug)
+      : null;
     const subgroup = subgroupSlug
       ? direction?.subgroups.find((item) => item.slug === subgroupSlug)
       : null;
-    if (isDirection && (!direction || (subgroupSlug && !subgroup))) return null;
+    if (isDirection && (!direction || (subgroupSlug && !subgroup && !navigationGroup))) return null;
     const directionScopeIds = isDirection
-      ? (subgroup ? [subgroup.id] : direction.rootIds)
+      ? (navigationGroup ? navigationGroup.categoryIds : subgroup ? [subgroup.id] : direction.rootIds)
       : null;
+    // Slugs come only from the server's direction configuration, never a query.
+    const excludedDirectionSlugs = catalogDirection(directionSlug)?.excludeSubtrees || [];
+    const excludeFromDirection = alias => excludedDirectionSlugs.length
+      ? `AND ${alias ? `${alias}.` : ""}slug NOT IN (${excludedDirectionSlugs.map(slug => `'${slug.replaceAll("'", "''")}'`).join(",")})`
+      : "";
     const isVirtualOther = useCustomerTaxonomy && slug === OTHER_CATEGORY.slug;
-    const categoryResult = isDirection
-      ? { rows: [{ id: null, parent_id: null, slug: direction.slug, name: direction.name }] }
+    const categoryResult = isGlobalListing
+      ? { rows: [{
+        id: null, parent_id: null, slug: isNewArrivals ? "new-arrivals" : "all",
+        name: (isNewArrivals
+          ? { uk: "Нові надходження", ru: "Новые поступления", en: "New arrivals" }
+          : { uk: "Усі запчастини", ru: "Все запчасти", en: "All parts" })[locale],
+      }] }
+      : isDirection
+      ? { rows: [{ id: null, parent_id: null, slug: direction.slug, name: !subgroup && navigationGroup ? navigationGroup.name : direction.name }] }
       : useCustomerTaxonomy
       ? (isVirtualOther
         ? { rows: [{
@@ -349,7 +388,7 @@ export const PublicCatalogService = {
         WHERE c.slug = $1 AND c.is_active = TRUE LIMIT 1`, [slug]);
     const row = categoryResult.rows[0];
     if (!row) return null;
-    const categoryName = useCustomerTaxonomy
+    const categoryName = isGlobalListing || useCustomerTaxonomy
       ? row.name
       : localizedName(row, locale);
     const parentName = useCustomerTaxonomy
@@ -363,31 +402,92 @@ export const PublicCatalogService = {
     const limit = 24;
     const normalizedQuery = catalogQuery(query);
     const normalizedArticleQuery = normalizedQuery.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const normalizedAvailability = catalogAvailability(availability);
+    const normalizedAvailability = isNewArrivals ? "available" : catalogAvailability(availability);
     let normalizedMinPrice = catalogPrice(minPrice);
     let normalizedMaxPrice = catalogPrice(maxPrice);
     if (normalizedMinPrice !== null && normalizedMaxPrice !== null && normalizedMinPrice > normalizedMaxPrice) {
       [normalizedMinPrice, normalizedMaxPrice] = [normalizedMaxPrice, normalizedMinPrice];
     }
-    const normalizedSort = catalogSort(sort);
+    const normalizedSort = isNewArrivals ? "default" : catalogSort(sort);
     const discountPercent = Number(pricingContext?.discountPercent) || 0;
     const isVip = pricingContext?.isVip === true;
-    const orderSql = {
+    const orderSql = isNewArrivals ? "arrival.published_at DESC, p.id DESC" : ({
       default: `CASE WHEN filtered.has_available_offer THEN 0 ELSE 1 END,
         CASE WHEN EXISTS (SELECT 1 FROM product_images pi_order WHERE pi_order.product_id=p.id) THEN 0 ELSE 1 END,
         filtered.display_name, p.article`,
       price_asc: "filtered.minimum_available_price ASC NULLS LAST, filtered.display_name, p.article",
       price_desc: "filtered.minimum_available_price DESC NULLS LAST, filtered.display_name, p.article",
       name_asc: "filtered.display_name, p.article",
-    }[normalizedSort];
-    const categoryProductScopeSql = isDirection
+    }[normalizedSort] + (isGlobalListing ? ", p.id" : ""));
+    // Exclude the same accessory tree used by public navigation before counting
+    // and pagination. Never infer merchandise from an article prefix.
+    const accessoryScopeSql = !isPartsListing ? "" : useCustomerTaxonomy
+      ? `accessory_scope AS (
+          SELECT id FROM customer_categories
+          WHERE slug='accessories' AND status='ACTIVE' AND is_active=TRUE
+          UNION ALL
+          SELECT child.id FROM customer_categories child
+          JOIN accessory_scope parent ON child.parent_id=parent.id
+          WHERE child.status='ACTIVE' AND child.is_active=TRUE
+        ),
+        accessory_product_ids AS MATERIALIZED (
+          SELECT DISTINCT membership.product_id
+          FROM accessory_scope scope
+          JOIN product_customer_categories membership ON membership.customer_category_id=scope.id
+          WHERE membership.is_primary=TRUE
+            AND membership.approval_status IN ('AUTO_APPROVED','MANUAL_APPROVED')
+        ),`
+      : `accessory_scope AS (
+          SELECT id FROM categories WHERE slug='mb-accessories-b' AND is_active=TRUE
+          UNION ALL
+          SELECT child.id FROM categories child
+          JOIN accessory_scope parent ON child.parent_id=parent.id
+          WHERE child.is_active=TRUE
+        ),
+        accessory_product_ids AS MATERIALIZED (
+          SELECT DISTINCT assignment.product_id
+          FROM accessory_scope scope
+          JOIN product_categories assignment ON assignment.category_id=scope.id
+          WHERE assignment.assignment_source='MANUAL'
+            OR (assignment.assignment_source='AUTO_RULE' AND NOT EXISTS (
+              SELECT 1 FROM product_categories manual_assignment
+              WHERE manual_assignment.product_id=assignment.product_id
+                AND manual_assignment.assignment_source='MANUAL'
+                AND NOT category_is_within_tree(manual_assignment.category_id,'mb-accessories-b')
+            ))
+            OR (assignment.assignment_source='ACCESSORY_RULE' AND NOT EXISTS (
+              SELECT 1 FROM product_categories manual_assignment
+              WHERE manual_assignment.product_id=assignment.product_id
+                AND manual_assignment.assignment_source='MANUAL'
+                AND category_is_within_tree(manual_assignment.category_id,'mb-accessories-b')
+            ))
+        ),`;
+    const categoryProductScopeSql = isGlobalListing
+      ? `${accessoryScopeSql}category_product_ids AS MATERIALIZED (
+          SELECT product.id AS product_id
+          FROM products product
+          WHERE product.is_active = TRUE AND $1::integer IS NULL
+            ${isPartsListing ? `AND NOT EXISTS (
+              SELECT 1 FROM accessory_product_ids accessory
+              WHERE accessory.product_id=product.id
+            )` : ""}
+            ${isNewArrivals ? `AND EXISTS (
+              SELECT 1 FROM product_arrival_state arrival
+              WHERE arrival.product_id=product.id AND arrival.in_stock=TRUE
+                AND arrival.published_at>CURRENT_TIMESTAMP-INTERVAL '14 days'
+                AND arrival.published_at<=CURRENT_TIMESTAMP
+            ) AND maka_arrival_has_photo(product.id)` : ""}
+        )`
+      : isDirection
       ? `category_scope AS (
           SELECT id FROM customer_categories
           WHERE id = ANY($1::integer[]) AND status = 'ACTIVE' AND is_active = TRUE
+            ${excludeFromDirection("")}
           UNION ALL
           SELECT child.id FROM customer_categories child
           JOIN category_scope parent ON child.parent_id = parent.id
           WHERE child.status = 'ACTIVE' AND child.is_active = TRUE
+            ${excludeFromDirection("child")}
         ),
         category_product_ids AS MATERIALIZED (
           SELECT DISTINCT membership.product_id
@@ -564,6 +664,13 @@ export const PublicCatalogService = {
               AND po.quantity>0
               AND (w.id IS NULL OR w.is_active=TRUE)
               AND (s.id IS NULL OR s.is_active=TRUE)
+              ${isNewArrivals ? `AND CASE
+                WHEN UPPER(BTRIM(COALESCE(s.type, ''))) = 'OWN' THEN TRUE
+                WHEN UPPER(BTRIM(COALESCE(s.type, ''))) = 'PARTNER' THEN FALSE
+                WHEN UPPER(BTRIM(COALESCE(w.type, ''))) = 'OWN' THEN TRUE
+                WHEN UPPER(BTRIM(COALESCE(w.type, ''))) = 'SUPPLIER' THEN FALSE
+                ELSE UPPER(BTRIM(COALESCE(po.source_type, ''))) NOT IN ('SUPPLIER', 'SUPPLIER_ORDER')
+              END` : ""}
               ) candidates
             ) priced
             WINDOW source_group AS (PARTITION BY priced.source_key)
@@ -590,11 +697,12 @@ export const PublicCatalogService = {
           AND ($7::numeric IS NULL OR minimum_available_price <= $7::numeric)
       )
     `;
-    const filterParameters = [isDirection ? directionScopeIds : isVirtualOther ? null : row.id, locale, normalizedQuery, normalizedArticleQuery,
+    const filterParameters = [isGlobalListing ? null : isDirection ? directionScopeIds : isVirtualOther ? null : row.id, locale, normalizedQuery, normalizedArticleQuery,
       normalizedAvailability, normalizedMinPrice, normalizedMaxPrice, discountPercent, isVip];
     const [productResult, childrenResult] = await Promise.all([
       db.query(`${filteredProductsSql}
       SELECT p.id, p.article, p.article_normalized,
+             ${isNewArrivals ? "arrival.received_at AS arrival_received_at, arrival.published_at AS arrival_published_at," : ""}
              filtered.display_name AS name,
              filtered.name_provider,
              COUNT(*) OVER()::integer AS filtered_count,
@@ -616,11 +724,14 @@ export const PublicCatalogService = {
              ) AS image_variants
       FROM filtered_products filtered
       JOIN products p ON p.id=filtered.id
+      ${isNewArrivals ? "JOIN product_arrival_state arrival ON arrival.product_id=p.id" : ""}
       LEFT JOIN brands b ON b.id = p.brand_id
       LEFT JOIN part_manufacturers pm ON pm.id = p.manufacturer_id
       ORDER BY ${orderSql}
       LIMIT $10 OFFSET $11`, [...filterParameters, limit, (normalizedPage - 1) * limit]),
-      isDirection
+      isGlobalListing
+        ? Promise.resolve({ rows: [] })
+        : isDirection
         ? Promise.resolve({ rows: direction.subgroups.map((item) => ({
           ...item, product_count: item.productCount,
         })) })
@@ -803,8 +914,14 @@ export const PublicCatalogService = {
         imageUrls: product.image_urls,
         imageVariants: product.image_variants,
       });
+      const offers = offersByProductId.get(Number(product.id)) || [];
+      const publicOffers = isNewArrivals
+        ? eligiblePublicOffers(offers).filter((offer) => offer.sourceType === "OWN_STOCK")
+        : offers;
+      const { arrival_received_at: receivedAt, arrival_published_at: publishedAt, ...publicProduct } = product;
       return {
-        ...product,
+        ...publicProduct,
+        ...(isNewArrivals ? { arrivedAt: new Date(receivedAt).toISOString(), publishedAt: new Date(publishedAt).toISOString() } : {}),
         name,
         image_url: image.imageUrl,
         image_urls: image.imageUrls,
@@ -812,10 +929,7 @@ export const PublicCatalogService = {
         image_variants: image.imageVariants,
         hasRealImage: image.hasRealImage,
         isPlaceholder: image.isPlaceholder,
-        offers:
-          (offersByProductId.get(
-            Number(product.id)
-          ) || []).map(publicCatalogOffer),
+        offers: publicOffers.map(publicCatalogOffer),
       };
     });
     return {
@@ -823,9 +937,9 @@ export const PublicCatalogService = {
         ...(row.id === null ? {} : { id: Number(row.id) }),
         slug: row.slug,
         name: categoryName,
-        ...(useCustomerTaxonomy ? { isVirtual: isVirtualOther } : {}),
+        ...(isGlobalListing ? { isVirtual: true } : useCustomerTaxonomy ? { isVirtual: isVirtualOther } : {}),
         ...(isDirection ? { isDirection: true, rootSlugs: direction.rootSlugs,
-          selectedSubgroup: subgroup?.slug || null } : {}),
+          selectedSubgroup: navigationGroup?.slug || subgroup?.slug || null } : {}),
         parent: row.parent_id ? {
           slug: row.parent_slug,
           name: parentName,
@@ -852,5 +966,15 @@ export const PublicCatalogService = {
         sort: normalizedSort,
       },
     };
+  },
+
+  getProducts(options = {}, db = pool) {
+    return this.getCategoryProducts({ ...options, listing: "all", directionSlug: null, subgroupSlug: null }, db);
+  },
+
+  getNewArrivals(options = {}, db = pool) {
+    // A committed restock starts an arrival; photo publication starts its 14 days.
+    return this.getCategoryProducts({ ...options, listing: "new-arrivals", directionSlug: null,
+      subgroupSlug: null, availability: "available", sort: "default" }, db);
   },
 };

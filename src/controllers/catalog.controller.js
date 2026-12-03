@@ -34,6 +34,39 @@ export async function getCatalogDirections(req, res) {
   }
 }
 
+async function getGlobalProducts(req, res, newArrivals) {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const [pricingContext, availabilityContext] = await Promise.all([
+      CustomerPricingService.getContext(req.auth?.userId ?? null),
+      PublicAvailabilityContextService.fromRequest(req),
+    ]);
+    const options = {
+      locale: req.query.locale, page: req.query.page, query: req.query.q,
+      availability: req.query.availability, minPrice: req.query.minPrice,
+      maxPrice: req.query.maxPrice, sort: req.query.sort, pricingContext, availabilityContext,
+    };
+    const result = newArrivals
+      ? await PublicCatalogService.getNewArrivals(options)
+      : await PublicCatalogService.getProducts(options);
+    if (!result) return res.status(404).json({ success: false, error: "Сторінку не знайдено" });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    console.error("Ошибка общего списка товаров:", error);
+    // A missing arrivals migration must never invent stock/publication history.
+    const status = newArrivals && ["42703", "42P01", "42883"].includes(error?.code) ? 503 : 500;
+    return res.status(status).json({ success: false, error: "Не вдалося завантажити товари" });
+  }
+}
+
+export function getCatalogProducts(req, res) {
+  return getGlobalProducts(req, res, false);
+}
+
+export function getCatalogNewArrivals(req, res) {
+  return getGlobalProducts(req, res, true);
+}
+
 export async function getDirectionProducts(req, res) {
   try {
     res.set("Cache-Control", "private, no-store");
@@ -58,6 +91,7 @@ export async function getDirectionProducts(req, res) {
 }
 
 export async function getCategoryProducts(req, res) {
+  if (req.params.slug === "new-arrivals") return getCatalogNewArrivals(req, res);
   try {
     res.set("Cache-Control", "private, no-store");
     const [pricingContext, availabilityContext] = await Promise.all([

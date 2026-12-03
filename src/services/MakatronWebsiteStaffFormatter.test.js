@@ -2,9 +2,35 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { searchMakatronStaffThroughWebsite } from "./MakatronWebsiteStaffFormatter.js";
 
+const specialOrder={sourceType:"SPECIAL_ORDER",article:"A1676703800",
+ indicativePriceUah:32085.51,currency:"UAH",availabilityStatus:"ON_REQUEST",
+ quantity:null,isAvailable:false,checkoutEnabled:false,requiresConfirmation:true};
+
+test("staff sees TXT retail including VAT and its supplier group, not the discounted client price",async()=>{
+ const run=data=>searchMakatronStaffThroughWebsite({
+  parsed:{articles:["1676703800"]},staffUserId:2,
+  searchWebsite:async()=>data,getContext:async()=>({showAllPrices:true,priceGroups:[]})
+ });
+ const data={success:true,productCard:null,family:[],staffPrices:{},specialOrder,
+  staffSpecialOrder:{article:specialOrder.article,title:'Тяга <Mercedes>',
+    retailPriceUah:34133.52,discountGroup:'18',currency:'UAH'}};
+ const [r]=await run(data);
+ assert.match(r.text,/<code>A1676703800<\/code> — Тяга &lt;Mercedes&gt;/);
+ assert.match(r.text,/Роздріб: <b>34.133,52 грн/);
+ assert.match(r.text,/Група знижки: <b>18<\/b>/);
+ assert.doesNotMatch(r.text,/32.085,51|<Mercedes>/);
+ assert.doesNotMatch(r.text,/Вхідна|VIP|шт/);
+ assert.equal(r.reply_markup,undefined);
+ await assert.rejects(run({...data,staffPrices:null}),/Private staff price payload missing/);
+ await assert.rejects(run({...data,staffSpecialOrder:null}),/Staff TXT retail price payload missing/);
+ const [noName]=await run({...data,staffSpecialOrder:{...data.staffSpecialOrder,title:null}});
+ assert.doesNotMatch(noName.text,/undefined|null| — /);
+ assert.match(noName.text,/Роздріб:/);
+});
+
 test("staff presentation displays own retail/incoming/VIP and supplier VIP only",async()=>{
  const product={id:1,article:"A1673200603",name:"Стійка"};
- const data={success:true,productCard:{product,offers:[
+ const data={success:true,specialOrder,productCard:{product,offers:[
   {id:8,quantity:2,isAvailable:true},
   {id:9,quantity:1,isAvailable:true},
  ]},family:[],staffPrices:{
@@ -25,6 +51,7 @@ test("staff presentation displays own retail/incoming/VIP and supplier VIP only"
  assert.match(response[0].text,/Вхідна: 130/);
  assert.match(response[0].text,/Паша: 99/);
  assert.doesNotMatch(response[0].text,/Gold|Паша.*Роздріб/);
+ assert.doesNotMatch(response[0].text,/Під замовлення|32.085/);
  assert.deepEqual(response[0].reply_markup.inline_keyboard.flat().map(b=>b.callback_data),
   ["st:g:9:0","st:g:9:3","st:g:8:3"]);
 });
@@ -70,4 +97,15 @@ test("staff shows base Mercedes own warehouse even when public response only con
     .filter(b=>b.callback_data.endsWith(":0")).length,1);
   assert.ok(result.every(r=>r.reply_markup.inline_keyboard.flat().every(b=>
     !/st:g:(81|82):0/.test(b.callback_data))));
+});
+
+test('staff sees the previous number and its own prices rather than a new-number quote',async()=>{
+ const old={product:{id:21,article:'A1111111111',name:'Old part'},offers:[{id:211,isAvailable:true,quantity:2}]};
+ const response=await searchMakatronStaffThroughWebsite({parsed:{articles:['A2222222222']},staffUserId:2,
+  getContext:async()=>({showAllPrices:true,priceGroups:[]}),
+  searchWebsite:async()=>({success:true,productCard:null,previousNumberCards:[old],staffPrices:{'211':{warehouseId:1,retail:1000,incoming:'600',vip:900}}}),
+ });
+ assert.equal(response.length,1);assert.match(response[0].text,/A1111111111/);
+ assert.match(response[0].text,/Попередній номер · перевірте VIN/);assert.match(response[0].text,/Роздріб: 1.000 грн/);
+ assert.doesNotMatch(response[0].text,/A2222222222|Під замовлення/);
 });

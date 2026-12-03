@@ -1,5 +1,5 @@
 import { CustomerPricingService } from "./CustomerPricingService.js";
-import { searchWebsiteArticle,websiteSearchCards } from "./MakatronSharedSiteSearchClient.js";
+import { searchWebsiteArticle,websiteSearchCards,websiteSpecialOrder } from "./MakatronSharedSiteSearchClient.js";
 import { escapeTelegramHtml } from "./TelegramCatalogFormatter.js";
 
 const money=value=>value===null||value===undefined||!Number.isFinite(Number(value))
@@ -8,6 +8,18 @@ const incoming=value=>value===null||value===undefined||!Number.isFinite(Number(v
   ?"—":new Intl.NumberFormat("uk-UA",{
     minimumFractionDigits:2,maximumFractionDigits:6
   }).format(Number(value))+" грн";
+
+function staffSpecialOrderReply(specialOrder,detail) {
+  if(!detail || detail.article!==specialOrder.article || detail.currency!=="UAH" ||
+      !Number.isFinite(detail.retailPriceUah)||detail.retailPriceUah<=0 ||
+      !/^[0-9]{2,3}s?$/.test(detail.discountGroup||""))
+    throw Error("Staff TXT retail price payload missing from website backend");
+  const title=typeof detail.title==="string"?detail.title.replace(/\s+/gu," ").trim().slice(0,110):"";
+  return {text:"<code>"+escapeTelegramHtml(detail.article)+"</code>"+
+    (title?" — "+escapeTelegramHtml(title):"")+"\nПід замовлення\n"+
+    "Роздріб: <b>"+money(detail.retailPriceUah)+"</b>\n"+
+    "Група знижки: <b>"+escapeTelegramHtml(detail.discountGroup)+"</b>"};
+}
 
 // Presentation only; all catalogue matching and price calculations are
 // provided by the running MAKA backend shared with the website.
@@ -49,6 +61,7 @@ export async function searchMakatronStaffThroughWebsite({
       const own=sorted.find(o=>data.staffPrices[String(o.id)].warehouseId===1);
       const lines=["<b>"+escapeTelegramHtml(card.product.article)+"</b> - "+
         escapeTelegramHtml(String(card.product.name||"Запчастина").slice(0,110))];
+      if(card.previousNumber || (data.previousNumberCards||[]).some(previous=>Number(previous.product?.id)===productId))lines.push("Попередній номер · перевірте VIN");
       const supplierLines=[],buttons=[];
       for(const offer of sorted){
         const p=data.staffPrices[String(offer.id)];
@@ -79,7 +92,9 @@ export async function searchMakatronStaffThroughWebsite({
         ...(buttons.length?{reply_markup:{inline_keyboard:buttons}}:{})});
     }
     if(count===0){
-      results.push({text:"<code>"+escapeTelegramHtml(requested)+
+      const specialOrder=websiteSpecialOrder(data);
+      results.push(specialOrder?staffSpecialOrderReply(specialOrder,data.staffSpecialOrder):
+        {text:"<code>"+escapeTelegramHtml(requested)+
         "</code> - Немає доступних залишків."});
     }
   }
