@@ -52,11 +52,15 @@ try {
   await psql(database, ['-f', path.join(root, 'tests/helpers/photo-management-baseline.sql')]);
   for (const migration of migrations) await psql(database, ['-f', path.join(root, 'migrations', migration)]);
   await psql(database, ['-c', 'SELECT version FROM schema_migrations ORDER BY version']);
-  await run(process.execPath, ['--test', '--test-concurrency=1',
+  const photoTests = [
+    'src/services/ProductPrimaryImageAlias.integration.test.js',
     'src/services/ProductImageLifecycle.integration.test.js',
     'src/services/ProductImageReplacement.integration.test.js',
     'src/services/ProductPhotoStandardService.integration.test.js',
     'src/services/ProductPhotoStandardBatch.integration.test.js',
+  ];
+  await run(process.execPath, ['--test', '--test-concurrency=1',
+    ...(process.argv.includes('--primary-alias-only') ? photoTests.slice(0, 1) : photoTests),
   ], {
     ...environment, NODE_ENV: 'test', DOTENV_CONFIG_PATH: '/dev/null',
     DB_HOST: '127.0.0.1', DB_PORT: String(port), DB_NAME: database, DB_USER: user, DB_PASSWORD: '',

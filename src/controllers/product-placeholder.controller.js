@@ -53,7 +53,6 @@ async function findProduct(article, db) {
   return product;
 }
 
-const LEGACY_CACHE_CONTROL = "public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000";
 const ALIAS_CACHE_CONTROL = "public, no-cache, must-revalidate";
 
 function matchesEtag(value, etag) {
@@ -67,14 +66,18 @@ export function createProductPlaceholderHandler({ db = pool, storageFactory = cr
   return async function getProductPlaceholder(req, res) {
     let stableAlias = false;
     try {
+      const view = req.query?.view ?? 'site';
+      if (!['site', 'merchant'].includes(view)) {
+        return res.set('Cache-Control', 'no-store').status(400).json({ success: false, error: 'Невідомий варіант зображення' });
+      }
       const product = await findProduct(req.params.article, db);
       if (!product) {
         return res.set("Cache-Control", "no-store").status(404).json({ success: false, error: "Товар не знайдено" });
       }
 
       stableAlias = primaryImageAliasEnabled(product);
-      const realImage = stableAlias ? await readPrimaryImageAlias(product, db, storageFactory) : null;
-      const cacheControl = stableAlias ? ALIAS_CACHE_CONTROL : LEGACY_CACHE_CONTROL;
+      const realImage = stableAlias ? await readPrimaryImageAlias(product, db, storageFactory, { view }) : null;
+      const cacheControl = ALIAS_CACHE_CONTROL;
       const etag = realImage?.etag || ProductPlaceholderService.placeholderEtag(product);
       if (matchesEtag(req.headers["if-none-match"], etag)) {
         res.set({

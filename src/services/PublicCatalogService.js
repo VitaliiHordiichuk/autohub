@@ -701,7 +701,7 @@ export const PublicCatalogService = {
       normalizedAvailability, normalizedMinPrice, normalizedMaxPrice, discountPercent, isVip];
     const [productResult, childrenResult] = await Promise.all([
       db.query(`${filteredProductsSql}
-      SELECT p.id, p.article, p.article_normalized,
+      SELECT p.id, p.article, p.article_normalized, p.primary_image_alias,
              ${isNewArrivals ? "arrival.received_at AS arrival_received_at, arrival.published_at AS arrival_published_at," : ""}
              filtered.display_name AS name,
              filtered.name_provider,

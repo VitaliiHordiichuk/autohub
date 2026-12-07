@@ -39,6 +39,7 @@ function fixture(selectedProduct = product) {
     return { rows: state.image ? [{ ...state.image }] : [] };
   } };
   const storage = {
+    publicUrl: storageKey => `https://images.example.test/${storageKey}`,
     async head(storageKey) {
       state.heads.push(storageKey);
       if (state.fail) throw new Error('R2 temporarily unavailable');
@@ -51,9 +52,9 @@ function fixture(selectedProduct = product) {
     },
   };
   const handler = createProductPlaceholderHandler({ db, storageFactory: () => storage, logger: { error() {} } });
-  async function request(headers = {}, method = 'GET') {
+  async function request(headers = {}, method = 'GET', query = {}) {
     const res = response();
-    await handler({ params: { article: selectedProduct?.article || product.article }, headers, method }, res);
+    await handler({ params: { article: selectedProduct?.article || product.article }, headers, method, query }, res);
     return res;
   }
   function publish(buffer, storageKey = key) {
@@ -63,14 +64,15 @@ function fixture(selectedProduct = product) {
   return { state, db, storage, request, publish };
 }
 
-test('pilot is restricted to the selected articles; old real-photo URLs are presented unchanged', () => {
+test('every valid product keeps its old alias; existing real-photo URLs are presented unchanged', () => {
   assert.equal(primaryImageAliasEnabled(product), true);
   assert.equal(primaryImageAliasEnabled({ article: 'A2975400441' }), true);
   assert.equal(primaryImageAliasEnabled({ article: 'А 297 540 04 41' }), true);
   assert.equal(primaryImageAliasEnabled({ article: 'А 451 323 03 40' }), true);
-  for (const article of ['A1668307401', 'A1673340300', 'B66959846', '', 'A45132303400']) {
-    assert.equal(primaryImageAliasEnabled({ article }), false);
+  for (const article of ['A1668307401', 'A1673340300', 'B66959846', 'A45132303400']) {
+    assert.equal(primaryImageAliasEnabled({ article }), true);
   }
+  assert.equal(primaryImageAliasEnabled({ article: '' }), false);
   const urls = ['https://cdn.example.test/old-image.webp', 'https://cdn.example.test/second.jpg'];
   for (const article of ['A4513230340', 'A2975400441', 'A1673340300']) {
     const result = ProductPlaceholderService.getProductImage({ article, imageUrls: urls });
@@ -80,7 +82,7 @@ test('pilot is restricted to the selected articles; old real-photo URLs are pres
   }
 });
 
-test('non-pilot placeholders retain their existing bytes, ETag and cache policy; no photo storage is consulted', async () => {
+test('a product without photos keeps its placeholder bytes with revalidation; no storage is consulted', async () => {
   const oldProduct = { ...product, article: 'A1668307401', article_normalized: 'A1668307401' };
   const f = fixture(oldProduct);
   const expected = await ProductPlaceholderService.generatePlaceholder(oldProduct);
@@ -88,8 +90,8 @@ test('non-pilot placeholders retain their existing bytes, ETag and cache policy;
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, expected.buffer);
   assert.equal(res.headers.etag, expected.etag);
-  assert.equal(res.headers['cache-control'], 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000');
-  assert.equal(f.state.queries.length, 1);
+  assert.equal(res.headers['cache-control'], 'public, no-cache, must-revalidate');
+  assert.equal(f.state.queries.length, 2);
   assert.deepEqual(f.state.heads, []);
   assert.deepEqual(f.state.reads, []);
 });
@@ -237,10 +239,67 @@ test('corrupt bytes, size mismatch and unexpected content never become cacheable
   }
 });
 
-test('non-pilot aliases cannot access DB or R2 even when called directly', async () => {
-  assert.equal(await readPrimaryImageAlias({ article: 'A1673340300', id: 1 }, {
+test('an empty article cannot access DB or R2 even when called directly', async () => {
+  assert.equal(await readPrimaryImageAlias({ article: '', id: 1 }, {
     query() { throw new Error('must not query'); },
   }, () => { throw new Error('must not read R2'); }), null);
+});
+
+test('a former non-pilot placeholder serves the uploaded photo without redirect or writes', async () => {
+  const f = fixture({ ...product, article: 'A1673340300', article_normalized: 'A1673340300' });
+  const placeholder = await f.request();
+  const body = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#abcdef' } }).webp().toBuffer();
+  f.publish(body);
+  const photo = await f.request({ 'if-none-match': placeholder.headers.etag });
+  assert.equal(photo.statusCode, 200);
+  assert.deepEqual(photo.body, body);
+  assert.equal(photo.headers.location, undefined);
+  assert.notEqual(photo.headers.etag, placeholder.headers.etag);
+});
+
+test('the fixed merchant view serves CLEAN/original objects and never the branded site branch', async () => {
+  for (const branch of ['merchant', 'originals']) {
+    const f = fixture();
+    const body = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#ffffff' } }).webp().toBuffer();
+    f.publish(body, `products/451/${branch}/clean.webp`);
+    const photo = await f.request({}, 'GET', { view: 'merchant' });
+    assert.equal(photo.statusCode, 200);
+    assert.deepEqual(photo.body, body);
+    assert.match(f.state.queries[1].sql, /COALESCE\(NULLIF\(pi\.merchant_storage_key_1500/);
+    assert.equal((await f.request({ 'if-none-match': photo.headers.etag }, 'GET', { view: 'merchant' })).statusCode, 304);
+  }
+  const f = fixture();
+  f.publish(await sharp({ create: { width: 2, height: 2, channels: 3, background: '#ffffff' } }).webp().toBuffer());
+  assert.equal((await f.request({}, 'GET', { view: 'merchant' })).statusCode, 503);
+  assert.deepEqual(f.state.reads, []);
+});
+
+test('unsupported image views fail before querying the database or storage', async () => {
+  const f = fixture();
+  for (const view of ['original', 'https://example.test/image', ['site', 'merchant'], '']) {
+    const result = await f.request({}, 'GET', { view });
+    assert.equal(result.statusCode, 400);
+    assert.equal(result.headers['cache-control'], 'no-store');
+  }
+  assert.deepEqual(f.state.queries, []);
+  assert.deepEqual(f.state.reads, []);
+});
+
+test('untracked legacy R2 photos require exact current pointers and the controlled public URL', async () => {
+  const body = await sharp({ create: { width: 3, height: 3, channels: 3, background: '#abcdef' } }).webp().toBuffer();
+  for (const corrupt of [null, 'url', 'pointer', 'state']) {
+    const f = fixture(); f.publish(body);
+    Object.assign(f.state.image, { state: null, sha256: null, byte_size: null,
+      display_mode: 'PROCESSED', processed_storage_key_1600: key,
+      selected_url: f.storage.publicUrl(key), processed_url_1600: f.storage.publicUrl(key) });
+    if(corrupt === 'url') f.state.image.selected_url = f.state.image.processed_url_1600 = 'https://another.example.test/photo.webp';
+    if(corrupt === 'pointer') f.state.image.processed_storage_key_1600 = 'products/451/processed/other.webp';
+    if(corrupt === 'state') f.state.image.state = 'STAGED';
+    const response = await f.request();
+    assert.equal(response.statusCode, corrupt ? 503 : 200);
+    assert.equal(f.state.reads.length, corrupt ? 0 : 1);
+    if(!corrupt) assert.deepEqual(response.body, body);
+  }
 });
 
 

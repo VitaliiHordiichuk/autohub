@@ -15,6 +15,7 @@ import { publicProductName } from "./ProductNameService.js";
 import { parsePublicPage } from "../utils/publicPagination.js";
 import { PublicCatalogService } from "./PublicCatalogService.js";
 import { PublicProductImageService } from "./PublicProductImageService.js";
+import { primarySeoImageUrls } from './ProductPrimaryImageUrl.js';
 
 const PUBLIC_LOCALES = new Set(["uk", "en", "ru"]);
 
@@ -126,6 +127,7 @@ export const PublicSeoService = {
         p.article,
         p.article_normalized,
         p.article_no_prefix,
+        p.primary_image_alias,
         p.name,
         p.updated_at,
         vb.name AS vehicle_brand,
@@ -231,9 +233,7 @@ export const PublicSeoService = {
         && normalizedValue !== normalizeArticle(publicCard.product.article)
         && values.findIndex((candidate) => normalizeArticle(candidate) === normalizedValue) === index;
     });
-    const seoImages = [...new Set(
-      seoImagesResult.rows.map((row) => row.image_url).filter(Boolean)
-    )];
+    const seoImages = primarySeoImageUrls(product, seoImagesResult.rows.map((row) => row.image_url));
 
     return {
       locale,
@@ -290,6 +290,8 @@ export const PublicSeoService = {
       db.query(`
         SELECT
           p.article,
+          p.article_normalized,
+          p.primary_image_alias,
           GREATEST(
             COALESCE(p.updated_at, p.created_at)
               AT TIME ZONE current_setting('TimeZone'),
@@ -391,9 +393,7 @@ export const PublicSeoService = {
     return {
       languages: languagesResult.rows.map((row) => row.code),
       products: productsResult.rows.map((row) => {
-        const imageUrls = Array.isArray(row.image_urls)
-          ? [...new Set(row.image_urls.filter(Boolean))]
-          : [];
+        const imageUrls = primarySeoImageUrls(row, Array.isArray(row.image_urls) ? row.image_urls : []);
         return {
           article: row.article,
           updatedAt: row.updated_at || null,
@@ -443,6 +443,8 @@ export const PublicSeoService = {
         SELECT
           p.id,
           p.article,
+          p.article_normalized,
+          p.primary_image_alias,
           COALESCE(requested_translation.name, default_translation.name, p.name) AS name,
           CASE
             WHEN requested_translation.name IS NOT NULL THEN requested_translation.provider

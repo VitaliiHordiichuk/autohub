@@ -75,7 +75,7 @@ async function loadProductRows({ productIds = [], articles = [], locale }, db = 
     : "p.article_normalized = ANY($2::text[])";
   const values = [safeLocale, ids.length ? ids : normalizedArticles];
   const result = await db.query(`
-    SELECT p.id, p.article, p.article_normalized,
+    SELECT p.id, p.article, p.article_normalized, p.primary_image_alias,
       COALESCE(requested_translation.name, default_translation.name, p.name) AS name,
       CASE
         WHEN requested_translation.name IS NOT NULL THEN requested_translation.provider
