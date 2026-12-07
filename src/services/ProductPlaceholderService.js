@@ -113,9 +113,7 @@ function realImageUrls(product) {
 }
 
 function productPlaceholderUrl(product) {
-  const key = articleKey(product);
-  if (!key) return null;
-  return `/api/products/${encodeURIComponent(key)}/placeholder`;
+  return primaryImageAliasUrl(product);
 }
 
 function isProductPlaceholderUrl(value) {

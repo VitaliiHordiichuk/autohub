@@ -40,3 +40,11 @@ test('SEO uses a separate fixed CLEAN alias only once an actual SEO photo exists
   assert.equal(primaryImageAliasUrl(product), '/api/products/HU7185X/placeholder');
   assert.equal(primaryImageAliasUrl({ article: 'A123' }), '/api/products/A123/placeholder');
 });
+
+test('fallback article formatting matches the legacy placeholder URL before and after upload', () => {
+  const legacy = { article: ' A  42\t', primary_image_alias: true };
+  const before = ProductPlaceholderService.getProductImage(legacy);
+  const after = ProductPlaceholderService.getProductImage({ ...legacy, imageUrls: [first] });
+  assert.equal(before.imageUrl, '/api/products/A%2042/placeholder');
+  assert.equal(after.imageUrl, before.imageUrl);
+});

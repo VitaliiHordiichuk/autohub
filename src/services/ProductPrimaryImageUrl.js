@@ -5,7 +5,8 @@ export function usesPinnedPrimaryImage(product) {
 }
 
 export function primaryImageAliasUrl(product, view = 'site') {
-  const article = String(product?.article_normalized || product?.normalizedArticle || product?.article || '').trim().toUpperCase();
+  const article = String(product?.article_normalized || product?.normalizedArticle || product?.article || '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
   if (!article) return null;
   const path = `/api/products/${encodeURIComponent(article)}/placeholder`;
   return view === 'merchant' ? `${path}?view=merchant` : path;
