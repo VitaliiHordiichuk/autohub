@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 
 import { PublicProductImageService } from "./PublicProductImageService.js";
+import { primaryImageAliasUrl, usesPinnedPrimaryImage } from './ProductPrimaryImageUrl.js';
 
 const PLACEHOLDER_VERSION = "maka-product-placeholder-v1";
 const PLACEHOLDER_SIZE = 800;
@@ -106,13 +107,13 @@ function realImageUrls(product) {
   ];
   return [...new Set(candidates
     .map((value) => cleanText(value))
-    .filter((value) => value && !isProductPlaceholderUrl(value)))];
+    .filter((value) => value && (!isProductPlaceholderUrl(value)
+      || (usesPinnedPrimaryImage(product) && product.hasRealImage === true
+        && value === primaryImageAliasUrl(product)))))];
 }
 
 function productPlaceholderUrl(product) {
-  const key = articleKey(product);
-  if (!key) return null;
-  return `/api/products/${encodeURIComponent(key)}/placeholder`;
+  return primaryImageAliasUrl(product);
 }
 
 function isProductPlaceholderUrl(value) {
@@ -125,6 +126,11 @@ function getProductImage(product) {
   if (images.length) {
     const variantsByUrl = new Map(responsiveImages.map((image) => [image.url, image]));
     const imageVariants = images.map((url) => variantsByUrl.get(url) || { url, variants: [] });
+    if (usesPinnedPrimaryImage(product)) {
+      const alias = primaryImageAliasUrl(product);
+      images[0] = alias;
+      imageVariants[0] = { ...imageVariants[0], url: alias };
+    }
     return {
       imageUrl: images[0],
       imageUrls: images,

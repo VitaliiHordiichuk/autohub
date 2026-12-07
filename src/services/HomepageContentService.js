@@ -686,7 +686,7 @@ function presentAdminFeature(row) {
 
 async function listFeatureRows(where, values, db = pool) {
   const result = await db.query(`
-    SELECT f.*, p.article, p.article_normalized, p.name,
+    SELECT f.*, p.article, p.article_normalized, p.name, p.primary_image_alias,
       COALESCE(b.name, pm.name) AS brand,
       (SELECT pt.name FROM product_translations pt
        WHERE pt.product_id = p.id AND pt.language_code = 'uk' LIMIT 1) AS name_uk,

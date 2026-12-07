@@ -144,6 +144,7 @@ async function loadPublicNames(
       `
         SELECT
           p.id,
+          p.primary_image_alias,
 
           COALESCE(
             requested_translation.name,
@@ -257,6 +258,7 @@ async function loadPublicNames(
           imageUrls:
             row.image_urls ??
             [],
+          primaryImageAlias: row.primary_image_alias === true,
           imageVariants:
             PublicProductImageService.normalizeMany(row.image_variants),
         },
@@ -330,6 +332,7 @@ function localizeProduct(
     ProductPlaceholderService
       .getProductImage({
         ...product,
+        primary_image_alias: localized?.primaryImageAlias === true,
         imageUrls:
           localized?.imageUrls ??
           [],
