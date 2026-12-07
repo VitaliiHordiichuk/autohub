@@ -79,6 +79,7 @@ import { optionalAuthSilent } from "./middleware/auth.middleware.js";
 import { enforceApiErrorLanguage } from "./middleware/api-error-language.middleware.js";
 import { seoRouter } from "./routes/seo.routes.js";
 import { productPlaceholderRouter } from "./routes/product-placeholder.routes.js";
+import { publicProductPhotoRequestRouter, managerProductPhotoRequestRouter } from './routes/product-photo-request.routes.js';
 import { productMediaRouter } from './routes/product-media.routes.js';
 import {
   adminSiteContactRouter,
@@ -150,6 +151,8 @@ app.use("/api/seo", seoRouter);
 app.use("/api/google", googleMerchantRouter);
 app.use("/api/products/recently-viewed", publicRecentlyViewedRouter);
 app.use("/api/products", productPlaceholderRouter);
+app.use('/api/photo-requests', publicProductPhotoRequestRouter);
+app.use('/api/manager/photo-requests', managerProductPhotoRequestRouter);
 app.use("/api/site/contact", siteContactRouter);
 app.use("/api/shipping/nova-poshta", novaPoshtaRouter);
 app.use("/api/admin/products", adminProductRouter);
