@@ -5,12 +5,9 @@ import sharp from "sharp";
 
 import { ProductPlaceholderService } from "./ProductPlaceholderService.js";
 
-test("визначає шаблон за назвою та категорією", () => {
-  assert.equal(ProductPlaceholderService.templateFor({ name: "Фільтр мастила" }), "filter");
-  assert.equal(ProductPlaceholderService.templateFor({ name: "Кільце сальника" }), "seal");
-  assert.equal(ProductPlaceholderService.templateFor({ category: "Прокладки двигуна" }), "gasket");
-  assert.equal(ProductPlaceholderService.templateFor({ productType: "Timing belt" }), "belt");
-  assert.equal(ProductPlaceholderService.templateFor({ name: "Кронштейн" }), "default");
+test("усі групи використовують один шаблон коробки", () => {
+  for(const name of ["Фільтр мастила","Кільце сальника","Прокладки двигуна","Timing belt","Кронштейн"])
+    assert.equal(ProductPlaceholderService.templateFor({name}),"box");
 });
 
 test("повертає реальні фото без заглушки", () => {
@@ -64,7 +61,19 @@ test("генерує безпечне WebP 800 на 800 пікселів", async
   assert.equal(metadata.format, "webp");
   assert.equal(metadata.width, 800);
   assert.equal(metadata.height, 800);
-  assert.equal(first.template, "seal");
+  assert.equal(first.template, "box");
   assert.equal(first.etag, second.etag);
   assert.equal(first.buffer, second.buffer);
+});
+
+test("довгі артикули мають власний стабільний вміст без нових URL та записів фото",async()=>{
+  const buffers=[];
+  for(const article of ['A4513230340','A001982810826','A0009058504647C450000123','A'.repeat(100)]){
+    const rendered=await ProductPlaceholderService.generatePlaceholder({article});
+    const meta=await sharp(rendered.buffer).metadata();
+    assert.equal(meta.width,800);assert.equal(meta.height,800);assert.equal(meta.format,'webp');
+    assert.equal(ProductPlaceholderService.productPlaceholderUrl({article}),`/api/products/${article}/placeholder`);
+    buffers.push(rendered.buffer);
+  }
+  for(let i=1;i<buffers.length;i++)assert.notDeepEqual(buffers[0],buffers[i]);
 });

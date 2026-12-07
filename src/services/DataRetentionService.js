@@ -5,7 +5,7 @@ export const RETENTION_POLICY = Object.freeze({
   importsPerProfile: 5, searchDays: 30, funnelDays: 30, siteTrafficDays: 30, priceDays: 90,
   readNotificationDays: 30, unreadNotificationDays: 90,
   loginDays: 30, securityDays: 90, expiredTokenDays: 7, abandonedCartDays: 30,
-  recentlyViewedDays: 30,
+  recentlyViewedDays: 30, photoRequestDays: 90,
 });
 
 const JOB = 'data-retention-v1';
@@ -67,6 +67,7 @@ const rules = [
   ['price_history', age('t.created_at', RETENTION_POLICY.priceDays)],
   ['user_notifications', `(t.read_at IS NOT NULL AND ${age('t.read_at', RETENTION_POLICY.readNotificationDays)})
     OR (t.read_at IS NULL AND ${age('t.created_at', RETENTION_POLICY.unreadNotificationDays)})`],
+  ['product_photo_requests', age('t.created_at', RETENTION_POLICY.photoRequestDays)],
   ['customer_history', `(t.type='LOGIN' AND ${age('t.created_at', RETENTION_POLICY.loginDays)})
     OR (t.type IN ('PASSWORD_RESET_REQUESTED', 'PASSWORD_RESET_COMPLETED',
       'TEMPORARY_PASSWORD_CHANGED', 'PASSWORD_RESET_BY_STAFF')

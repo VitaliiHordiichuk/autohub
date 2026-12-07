@@ -1,0 +1,15 @@
+# Product photo requests and box placeholder
+
+This release uses the first approved box-only concept. The shared raster template is `src/assets/placeholders/maka-box-blank.png`. Built-in imagegen removed only the sample number from the approved concept, preserving the box, logo, label and framing. Prompt: “Remove only the sample article from the off-white label, leaving a clean blank label; preserve the complete MAKA box design.” ProductPlaceholderService draws the complete article inside that label with measured text fitted to the available area. All groups use the same template; no per-product image file or product_images row is created.
+
+The existing `/api/products/<article>/placeholder` paths and WebP format remain unchanged. The rendering version changes the ETag, not the URL. Real-photo aliases are resolved before placeholder generation and keep their existing bytes, ETags and URLs. Placeholder/real-photo flags and Google image eligibility remain unchanged.
+
+Migration 140 creates only product_photo_requests and a partial index for its Telegram notifications. It does not rewrite products or images. A guest or signed-in visitor submits an active catalogue article, valid phone, preferred Viber/Telegram/WhatsApp/phone contact, and consent from the clearly labelled submit action. A honeypot, server-side validation, phone/IP limits and transaction advisory locks prevent common spam and duplicate submissions. Raw IP is not stored; a namespaced HMAC is used only for rate limits. X-Real-IP is accepted only from the loopback reverse proxy.
+
+The request and admin/manager notifications commit in one transaction. Public responses contain only the request ID and creation time. The private manager route requires an active authenticated ADMIN or MANAGER; contact data never appears in general notification payloads. Staff can view the article, name, phone, messenger and timestamp, copy the phone/article and set New/In progress/Done.
+
+The existing dedicated TXT/VIN Telegram process also drains marked PRODUCT_PHOTO_REQUEST notifications. It uses the explicitly paired makatron_staff_links, rechecks current staff access and opt-in before sending, and never polls Telegram. Claims are leased, retried with backoff, bounded to eight attempts and expire after seven days. Ambiguous network failures can cause at-least-once delivery. The HTTP API sends no Telegram messages. The existing retention owner removes photo requests after 90 days; other retention rules are unchanged.
+
+Apply migration 140 before updating API, Frontend, the existing notification worker and the retention owner. Keep previous process configurations and application releases for rollback. Do not automatically reverse the additive migration. No order, inventory, TXT, EMAIL, bot polling or image-storage migration is involved.
+
+Checks: `node scripts/test/run-photo-request-tests.mjs` starts a disposable local PostgreSQL; CI uses only its fixed disposable service. It never reads project .env, production DB/storage credentials or sends real messages. The browser checks use synthetic API responses and mock delivery.
