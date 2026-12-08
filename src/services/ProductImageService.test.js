@@ -11,7 +11,7 @@ import {
 } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 
-import { ProductImageService, processProductImageRecord } from "./ProductImageService.js";
+import { ProductImageService, processProductImageRecord, createProductImageStorage } from "./ProductImageService.js";
 import { processProductImage } from "./ProductImageProcessor.js";
 
 const environmentNames = [
@@ -56,6 +56,29 @@ after(() => {
 });
 
 afterEach(()=>{const value=originalEnvironment.PRODUCT_IMAGE_DISPLAY_FRAMING_ENABLED;if(value===undefined)delete process.env.PRODUCT_IMAGE_DISPLAY_FRAMING_ENABLED;else process.env.PRODUCT_IMAGE_DISPLAY_FRAMING_ENABLED=value;});
+
+test('audited derived-object replacement preserves the key and requires conditional checksum-protected PUT', async t => {
+  const body=Buffer.from('synthetic clean WebP bytes'),calls=[],response={ETag:'"new-etag"'};
+  t.mock.method(S3Client.prototype,'send',async command=>{calls.push(command);return response;});
+  const storage=createProductImageStorage(),key='products/91/processed/photo-17-old-site-1500.webp';
+  assert.equal(await storage.replaceWebp(key,body,{ifMatch:'"previous-etag"'}),response);
+  assert.equal(calls.length,1);assert.ok(calls[0] instanceof PutObjectCommand);
+  assert.equal(calls[0].input.Key,key);assert.equal(calls[0].input.IfMatch,'"previous-etag"');
+  assert.equal(calls[0].input.IfNoneMatch,undefined);assert.equal(calls[0].input.ContentType,'image/webp');
+  assert.equal(calls[0].input.ContentMD5,createHash('md5').update(body).digest('base64'));
+  assert.equal(calls[0].input.CacheControl,'public, no-cache, must-revalidate');
+  for(const unsafe of ['products/91/originals/photo.webp','products/91/processed/../original.webp','other/photo.webp','products/0/merchant/photo.webp'])await assert.rejects(storage.replaceWebp(unsafe,body,{ifMatch:'"old"'}),/derived product WebP/);
+  for(const ifMatch of [undefined,'',' ','*','old\r\nheader'])await assert.rejects(storage.replaceWebp(key,body,{ifMatch}),/exact previous object ETag/);
+  await assert.rejects(storage.replaceWebp(key,Buffer.alloc(0),{ifMatch:'"old"'}),/empty/);
+  assert.equal(calls.length,1,'invalid replacement never reaches object storage');
+});
+
+test('a changed previous object aborts replacement without an unconditional fallback', async t => {
+  let calls=0;const conflict=Object.assign(new Error('precondition failed'),{$metadata:{httpStatusCode:412}});
+  t.mock.method(S3Client.prototype,'send',async()=>{calls++;throw conflict;});
+  await assert.rejects(createProductImageStorage().replaceWebp('products/91/merchant/photo.webp',Buffer.from('clean'),{ifMatch:'"old"'}),error=>error===conflict);
+  assert.equal(calls,1);
+});
 
 test("reprocesses the site branch and always writes a separate clean Merchant image", async () => {
   process.env.PRODUCT_IMAGE_DISPLAY_FRAMING_ENABLED="true";
@@ -144,26 +167,22 @@ test("reprocesses the site branch and always writes a separate clean Merchant im
   assert.ok(firstSite);
   assert.ok(firstMerchant);
   assert.notEqual(firstSite.key, firstMerchant.key);
-  assert.equal(firstSite.body.equals(firstMerchant.body), false);
+  assert.equal(firstSite.body.equals(firstMerchant.body), true);
+  assert.equal(completedUpdates[0].parameters[19], "CLEAN");
   assert.equal(completedUpdates[0].parameters[14], `https://images.example.test/${firstMerchant.key}`);
   assert.equal(completedUpdates[0].parameters[15], firstMerchant.key);
 
   row.image_branding_mode = "STAMP_ONLY";
   await processProductImageRecord(row.id, db);
   const secondRun = puts.slice(5);
-  assert.equal(secondRun.length, 4, 'identical CLEAN output is reused independently of store branding');
-  const secondSite = secondRun.find(({ key }) => /\/processed\/.*-1500\.webp$/.test(key));
-  const secondMerchant = firstMerchant;
-  assert.ok(secondSite);
-  assert.ok(secondMerchant);
-  assert.notEqual(secondSite.key, firstSite.key);
+  assert.equal(secondRun.length, 0, 'all clean output is reused when a stale row changes its former branding mode');
+  assert.equal(completedUpdates[1].parameters[5], firstSite.key);
   assert.equal(completedUpdates[1].parameters[15], firstMerchant.key);
-  assert.equal(secondSite.body.equals(secondMerchant.body), false);
-  assert.equal(secondMerchant.body.equals(firstMerchant.body), true);
+  assert.equal(completedUpdates[1].parameters[19], "CLEAN");
   assert.equal(deletes.length, 0, 'processing never deletes a published object');
-  assert.deepEqual(publicUpdateTouches, [row.product_id, row.product_id]);
+  assert.deepEqual(publicUpdateTouches, [row.product_id], 'identical clean output does not touch public SEO freshness again');
 
-  const merchantMetadata = await sharp(secondMerchant.body).metadata();
+  const merchantMetadata = await sharp(firstMerchant.body).metadata();
   assert.equal(merchantMetadata.format, "webp");
   assert.equal(merchantMetadata.width, 1500);
   assert.equal(merchantMetadata.height, 1500);
@@ -243,7 +262,8 @@ test("SMART SAFE reprocesses from the immutable original and stores review metad
   const merchant = puts.find(({ key }) => /\/merchant\/.*-merchant-1500\.webp$/.test(key));
   assert.ok(site);
   assert.ok(merchant);
-  assert.equal(site.body.equals(merchant.body), false, "site output must retain MAKA branding");
+  assert.equal(site.body.equals(merchant.body), true, "site and merchant output must both be clean");
+  assert.equal(completedUpdates[0].parameters[19], "CLEAN", "publication persists the clean policy for a previously branded row");
   assert.equal(completedUpdates[0].parameters[16], 5);
   assert.equal(completedUpdates[0].parameters[17], "APPROVED");
   assert.equal(completedUpdates[0].parameters[18], null);
@@ -287,7 +307,7 @@ test("smart upload preview is read-only and requires the feature flag", async (t
   assert.match(preview.preview, /^data:image\/webp;base64,/);
   assert.match(preview.previewToken, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   assert.equal(preview.metadata.processingMode, "SMART_SAFE");
-  assert.equal(preview.metadata.brandingMode, "FULL_BRANDED");
+  assert.equal(preview.metadata.brandingMode, "CLEAN");
   assert.equal(queries.length, 2);
   assert.match(queries[0].sql, /^SELECT 1 FROM products/);
   assert.match(queries[1].sql, /^SELECT 1 FROM products/);
@@ -397,7 +417,7 @@ test("PRODUCT MAX is preferred only while the existing smart-processing flag is 
   assert.deepEqual(ProductImageService.capabilities(), {
     smartProcessing: false,
     manualProcessing: true,
-    preferredBrandingMode: "FULL_BRANDED",
+    preferredBrandingMode: "CLEAN",
     preferredMode: "LEGACY",
     modes: ["PRODUCT_MAX", "SMART_SAFE", "PRODUCT_FOCUS"],
   });
@@ -406,7 +426,7 @@ test("PRODUCT MAX is preferred only while the existing smart-processing flag is 
   assert.deepEqual(ProductImageService.capabilities(), {
     smartProcessing: true,
     manualProcessing: true,
-    preferredBrandingMode: "FULL_BRANDED",
+    preferredBrandingMode: "CLEAN",
     preferredMode: "PRODUCT_MAX",
     modes: ["PRODUCT_MAX", "SMART_SAFE", "PRODUCT_FOCUS"],
   });
@@ -471,7 +491,7 @@ test("smart publication requires the exact confirmed preview and one file", asyn
   await assert.rejects(
     ProductImageService.upload(22, [file], {
       ...settings,
-      brandingMode: "CLEAN",
+      cropPaddingRatio: 0.06,
       previewToken: preview.previewToken,
     }, previewDb),
     /Сначала проверь и подтверди предварительный просмотр/,

@@ -186,10 +186,7 @@ function resolveProcessingSettings(settings, { requireSmartEnabled = true, exist
   if (processingMode === IMAGE_PROCESSING_MODE.PRODUCT_FOCUS && !crop) {
     throw new Error("Для PRODUCT_FOCUS выбери область кадра");
   }
-  const brandingMode = resolveImageBrandingMode(
-    settings.brandingMode ?? (isProductPhotoStandardEnabled() ? IMAGE_BRANDING_MODE.CLEAN
-      : processingMode === IMAGE_PROCESSING_MODE.LEGACY ? undefined : IMAGE_BRANDING_MODE.FULL_BRANDED),
-  );
+  const brandingMode = resolveImageBrandingMode(settings.brandingMode);
   const useStandard = brandingMode === IMAGE_BRANDING_MODE.CLEAN
     && [IMAGE_PROCESSING_MODE.PRODUCT_MAX, IMAGE_PROCESSING_MODE.PRODUCT_FOCUS].includes(processingMode)
     && (isProductPhotoStandardEnabled() || existingConfig.photoStandardVersion === 1
@@ -237,6 +234,24 @@ export function createProductImageStorage() {
         ContentMD5: createHash('md5').update(body).digest('base64'),
         IfNoneMatch: '*',
         CacheControl: "public, max-age=31536000, immutable",
+      }));
+    },
+    async replaceWebp(storageKey, body, { ifMatch } = {}) {
+      // Used only by an explicitly audited URL-preserving migration. Originals
+      // and arbitrary bucket objects cannot be overwritten through this helper.
+      if (!/^products\/[1-9]\d*\/(processed|merchant)\/[A-Za-z0-9][A-Za-z0-9._-]*\.webp$/.test(String(storageKey || ""))) {
+        throw new Error("Only existing derived product WebP objects can be replaced");
+      }
+      if (typeof ifMatch !== "string" || !ifMatch.trim() || ifMatch.trim() === "*" || /[\r\n]/.test(ifMatch)) {
+        throw new Error("An exact previous object ETag is required for replacement");
+      }
+      if (!Buffer.isBuffer(body) || !body.length) throw new Error("Replacement image is empty");
+      return r2.send(new PutObjectCommand({
+        Bucket: config.bucket, Key: storageKey, Body: body,
+        ContentType: "image/webp",
+        ContentMD5: createHash('md5').update(body).digest('base64'),
+        IfMatch: ifMatch,
+        CacheControl: "public, no-cache, must-revalidate",
       }));
     },
     async verify(storageKey, body) {
@@ -332,7 +347,8 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       await rememberOriginal(session, { key: row.original_storage_key, imageId: row.id,
         productId: row.product_id, body: source, url: row.original_url });
       const configuredMode = resolveImageProcessingMode(row.image_processing_mode);
-      const useStandard = standardProfile(configuredMode, row.image_branding_mode, processingConfig);
+      const brandingMode = resolveImageBrandingMode(row.image_branding_mode);
+      const useStandard = standardProfile(configuredMode, brandingMode, processingConfig);
       // A confirmed manual crop must not silently publish as LEGACY if the
       // automatic feature flag is off while the background job runs.
       const effectiveMode = configuredMode !== IMAGE_PROCESSING_MODE.LEGACY
@@ -343,7 +359,7 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       const process = dependencies.process || (useStandard
         ? processStandardProductPhoto : ProductImageProcessor.process);
       const processed = await process(source, {
-        brandingMode: row.image_branding_mode,
+        brandingMode,
         processingMode: effectiveMode,
         crop: processingConfig.crop,
         cropPaddingRatio: processingConfig.cropPaddingRatio,
@@ -370,7 +386,7 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
       if (framingEnabled()) {
         try {
           displayFrame = await analyzeDisplayFraming(processed.merchant.variant, {
-            processed:true, cleanSource:true, brandingMode:row.image_branding_mode,
+            processed:true, cleanSource:true, brandingMode,
           });
         } catch { displayFrame = originalDisplayFraming(1500,1500,'ANALYSIS_FAILED'); }
       }
@@ -383,7 +399,7 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
           processed_storage_key_800=$8,processed_storage_key_400=$9,
           original_width=$10,original_height=$11,processed_width=$12,processed_height=$13,
           image_quality_status=$14,merchant_url_1500=$15,merchant_storage_key_1500=$16,
-          processing_version=$17,image_review_status=$18,image_review_reason=$19,
+          processing_version=$17,image_review_status=$18,image_review_reason=$19,image_branding_mode=$20,
           processing_status='PROCESSED',display_mode='PROCESSED',processing_error=NULL,
           processed_at=CURRENT_TIMESTAMP,url=$2,storage_key=$6
           WHERE id=$1`, [id, ...siteUrls,
@@ -392,7 +408,7 @@ export async function processProductImageRecord(imageId, db = pool, dependencies
           processed.metadata.processedWidth, processed.metadata.processedHeight,
           processed.metadata.qualityStatus, variants[4].url, variants[4].key,
           processed.metadata.processingVersion || PRODUCT_IMAGE_PROCESSING_VERSION,
-          processed.metadata.reviewStatus || "APPROVED", processed.metadata.reviewReason || null]);
+          processed.metadata.reviewStatus || "APPROVED", processed.metadata.reviewReason || null,brandingMode]);
         if (displayFrame) {
           await session.query('UPDATE product_images SET image_display_frame=$2::jsonb WHERE id=$1',
             [id, JSON.stringify(bindDisplayFraming(displayFrame,{...row,url:siteUrls[0],storage_key:variants[0].key}))]);
@@ -469,7 +485,7 @@ export const ProductImageService = {
     return {
       smartProcessing,
       manualProcessing: true,
-      preferredBrandingMode: photoStandard ? IMAGE_BRANDING_MODE.CLEAN : IMAGE_BRANDING_MODE.FULL_BRANDED,
+      preferredBrandingMode: IMAGE_BRANDING_MODE.CLEAN,
       ...(photoStandard ? { photoStandardVersion: 1 } : {}),
       ...(framingEnabled() ? {displayFraming:true} : {}),
       preferredMode: smartProcessing ? IMAGE_PROCESSING_MODE.PRODUCT_MAX : IMAGE_PROCESSING_MODE.LEGACY,

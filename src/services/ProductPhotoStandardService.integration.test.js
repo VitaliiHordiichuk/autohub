@@ -159,7 +159,7 @@ test('admin reprocess retains protection, profile and exact preview when rollout
   t.mock.method(globalThis, 'setImmediate', callback => { queued.push(callback); });
   const first = await publishedImage();
   delete process.env.PRODUCT_PHOTO_STANDARD_ENABLED;
-  assert.equal(ProductImageService.capabilities().preferredBrandingMode, 'FULL_BRANDED');
+  assert.equal(ProductImageService.capabilities().preferredBrandingMode, 'CLEAN');
   assert.ok(!Object.hasOwn(ProductImageService.capabilities(), 'photoStandardVersion'));
   const preview = await ProductImageService.previewExisting(productId, first.id, {
     processingMode: 'PRODUCT_FOCUS', crop: { left: .1, top: .1, width: .8, height: .8 },
@@ -271,7 +271,7 @@ test('non-protected legacy photos keep their existing ORIGINAL display option', 
   assert.equal(original.display_mode, 'ORIGINAL');
 });
 
-test('signed preview binds the standard version and explicit branding keeps its selected behavior', async () => {
+test('signed preview binds the standard version while stale branding requests remain clean', async () => {
   delete process.env.PRODUCT_PHOTO_STANDARD_ENABLED;
   const oldPreview = await ProductImageService.previewUpload(productId, file, {
     processingMode: 'PRODUCT_MAX', brandingMode: 'CLEAN',
@@ -286,8 +286,9 @@ test('signed preview binds the standard version and explicit branding keeps its 
   const branded = await ProductImageService.previewUpload(productId, file, {
     processingMode: 'PRODUCT_MAX', brandingMode: 'STAMP_ONLY',
   }, pool);
-  assert.equal(branded.processing.brandingMode, 'STAMP_ONLY');
-  assert.ok(!branded.processing.photoStandardVersion);
+  assert.equal(branded.processing.brandingMode, 'CLEAN');
+  assert.equal(branded.processing.photoStandardVersion, 1);
+  assert.deepEqual(branded.metadata.brandingLayers, []);
   const safe = await ProductImageService.previewUpload(productId, file, {
     processingMode: 'SMART_SAFE', brandingMode: 'CLEAN',
   }, pool);

@@ -14,7 +14,7 @@ export const IMAGE_BRANDING_MODE = Object.freeze({
   STAMP_ONLY: "STAMP_ONLY",
   FULL_BRANDED: "FULL_BRANDED",
 });
-export const DEFAULT_IMAGE_BRANDING_MODE = IMAGE_BRANDING_MODE.FULL_BRANDED;
+export const DEFAULT_IMAGE_BRANDING_MODE = IMAGE_BRANDING_MODE.CLEAN;
 export const IMAGE_PROCESSING_MODE = Object.freeze({
   LEGACY: "LEGACY",
   SMART_SAFE: "SMART_SAFE",
@@ -91,7 +91,7 @@ export function classifyImageQuality(width, height) {
   return "LOW_RESOLUTION";
 }
 
-export function resolveImageBrandingMode(mode, environment = process.env) {
+function validatedImageBrandingMode(mode, environment = process.env) {
   const configured = String(
     mode ?? environment.PRODUCT_IMAGE_BRANDING_MODE ?? DEFAULT_IMAGE_BRANDING_MODE,
   ).trim().toUpperCase();
@@ -99,6 +99,13 @@ export function resolveImageBrandingMode(mode, environment = process.env) {
     throw new Error(`Некорректный режим брендирования изображения: ${configured}`);
   }
   return configured;
+}
+
+// Old forms, queued rows and environment values can still name former branding
+// modes. They are accepted for compatibility, but can no longer add MAKA marks.
+export function resolveImageBrandingMode(mode, environment = process.env) {
+  validatedImageBrandingMode(mode, environment);
+  return IMAGE_BRANDING_MODE.CLEAN;
 }
 
 export function resolveImageProcessingMode(mode) {
@@ -1033,6 +1040,8 @@ export const ProductImageProcessor = {
 // exactly the same composition as the selected branded photo. No publication.
 export async function productImageBrandingOverlay(mode, size=256) {
   const canvas=await sharp({create:{width:PROCESSED_IMAGE_SIZE,height:PROCESSED_IMAGE_SIZE,channels:4,background:{r:0,g:0,b:0,alpha:0}}}).png().toBuffer();
-  const branded=await applyBranding(canvas,resolveImageBrandingMode(mode));
+  // Historical analysis must still recognize the overlays present in old files.
+  // This path synthesizes an analysis mask only; it never publishes product photos.
+  const branded=await applyBranding(canvas,validatedImageBrandingMode(mode));
   return sharp(branded.image).resize(size,size).ensureAlpha().raw().toBuffer();
 }
