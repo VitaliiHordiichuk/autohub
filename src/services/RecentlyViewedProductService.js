@@ -152,6 +152,8 @@ async function presentRows(rows, { locale, userId = null, availabilityContext = 
       name,
       imageUrl: image.imageUrl,
       imageVariant: image.imageVariant,
+      hasRealImage: image.hasRealImage,
+      isPlaceholder: image.isPlaceholder,
       price: offer?.retailPrice ?? null,
       isAvailable: offer?.isAvailable === true,
       availabilityStatus: offer?.availabilityStatus || "UNAVAILABLE",

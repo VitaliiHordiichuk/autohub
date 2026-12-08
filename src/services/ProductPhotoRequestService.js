@@ -5,6 +5,8 @@ import {transaction} from '../db/transaction.js';
 import {normalizeArticle} from './articleEngine/normalize.js';
 import {publicProductName} from './ProductNameService.js';
 import {NotificationRepository} from '../repositories/NotificationRepository.js';
+import {ProductRepository} from '../repositories/ProductRepository.js';
+import {presentPublicOffers} from './OfferService.js';
 
 export function photoRequestError(code,statusCode=400){
   return Object.assign(new Error(code),{code,statusCode});
@@ -44,6 +46,8 @@ export async function createPhotoRequest({input,userId=null,ip},deps={}){
       ORDER BY CASE WHEN p.article_normalized=$1 THEN 0 ELSE 1 END,p.id LIMIT 1 FOR SHARE OF p`,[data.article])).rows[0];
     if(!product)throw photoRequestError('PRODUCT_NOT_FOUND',404);
     if((await db.query('SELECT 1 FROM product_images WHERE product_id=$1 LIMIT 1',[product.id])).rowCount)throw photoRequestError('PHOTO_ALREADY_AVAILABLE',409);
+    const offers=presentPublicOffers(await ProductRepository.findOffersByProductIds([product.id],null,db),null,data.locale);
+    if(!offers.some(offer=>offer.sourceType==='OWN_STOCK'&&offer.isAvailable===true&&offer.availabilityStatus==='AVAILABLE'))throw photoRequestError('PHOTO_NOT_IN_STOCK',409);
     const counts=(await db.query(`SELECT
       COUNT(*) FILTER(WHERE contact_phone=$1 AND created_at>=NOW()-INTERVAL '1 hour')::integer AS phone_hour,
       COUNT(*) FILTER(WHERE contact_phone=$1)::integer AS phone_day,

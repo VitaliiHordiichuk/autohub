@@ -43,7 +43,7 @@ export const ProductRepository = {
     return result.rows[0] ?? null;
   },
   
-  async findOffersByProductIds(productIds, availabilityContext = null) {
+  async findOffersByProductIds(productIds, availabilityContext = null, db = pool) {
     const normalizedProductIds = [
       ...new Set(
         (productIds || [])
@@ -225,7 +225,7 @@ export const ProductRepository = {
     `;
 
     const result =
-      await pool.query(
+      await db.query(
         sql,
         [normalizedProductIds, availabilityUserId, availabilityCartId]
       );
