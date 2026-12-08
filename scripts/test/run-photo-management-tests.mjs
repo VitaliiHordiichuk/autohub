@@ -1,6 +1,6 @@
 // Intentionally independent of run-isolated-tests.mjs: never loads .env, dumps
 // an existing database, or drops/recreates a database in an existing cluster.
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,8 @@ await mkdir(socket, { mode: 0o700 });
 const database = 'maka_photo_management_v2_test';
 const user = 'maka_photo_review';
 // Explicit allowlist: do not forward DB_*, PG*, R2_* or production dotenv config.
-const environment = { PATH: process.env.PATH, LANG: 'C', LC_ALL: 'C', TZ: 'UTC' };
+const pgBin = execFileSync('pg_config', ['--bindir'], { encoding: 'utf8' }).trim();
+const environment = { PATH: `${pgBin}${path.delimiter}${process.env.PATH}`, LANG: 'C', LC_ALL: 'C', TZ: 'UTC' };
 const run = (command, args, env = environment) => new Promise((resolve, reject) => {
   const child = spawn(command, args, { cwd: root, env, stdio: 'inherit' });
   child.once('error', reject);
@@ -58,6 +59,8 @@ try {
     'src/services/ProductImageReplacement.integration.test.js',
     'src/services/ProductPhotoStandardService.integration.test.js',
     'src/services/ProductPhotoStandardBatch.integration.test.js',
+    'src/services/CleanProductPhotoBatch.integration.test.js',
+    'src/services/ProductImageGarbageCollectorScope.integration.test.js',
   ];
   await run(process.execPath, ['--test', '--test-concurrency=1',
     ...(process.argv.includes('--primary-alias-only') ? photoTests.slice(0, 1) : photoTests),

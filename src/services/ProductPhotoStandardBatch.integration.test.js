@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { pool } from '../config/db.js';
 import { processProductImageRecord } from './ProductImageService.js';
-import { IMAGE_SLOTS, sha256 } from './ProductImageLifecycle.js';
+import { IMAGE_SLOTS, managedImageUrl, sha256 } from './ProductImageLifecycle.js';
+import { productImageBrandingOverlay } from './ProductImageProcessor.js';
 import { bindDisplayFraming, currentDisplayFraming, originalDisplayFraming } from './ProductImageFraming.js';
 import { prepareProductPhotoStandard, applyProductPhotoStandard, rollbackProductPhotoStandard } from './ProductPhotoStandardBatch.js';
 
@@ -71,6 +72,29 @@ const urls = photo => [photo.url, ...IMAGE_SLOTS.map(slot => photo[slot.url])];
 const prepare = (options = {}) => prepareProductPhotoStandard(row.id, { db: pool, storage, ...options });
 const apply = (prepared, options = {}) => applyProductPhotoStandard(prepared,
   { db: pool, storage, backup: async () => 'durable-test-backup', ...options });
+
+// New workers deliberately normalize stale FULL_BRANDED requests to CLEAN.
+// These two staging/concurrency regressions need an actual historical branded
+// object set, rather than relying on the current upload policy to create one.
+async function historicalBrandedFixture() {
+  const overlay = await productImageBrandingOverlay('FULL_BRANDED', 1500);
+  const canvas = await sharp(objects.get(row.merchant_storage_key_1500))
+    .composite([{ input: overlay, raw: { width: 1500, height: 1500, channels: 4 } }]).png().toBuffer();
+  for (const slot of IMAGE_SLOTS.filter(item => item.role.startsWith('site-'))) {
+    const body = await sharp(canvas).resize(slot.size, slot.size).webp({ quality: 90, effort: 5, smartSubsample: true }).toBuffer();
+    const hash = sha256(body), key = `products/${productId}/processed/historical-${row.id}-${slot.role}.webp`;
+    // A real historical source does not already have the future CLEAN object
+    // available in storage. Retain its published alias metadata, as after GC.
+    objects.delete(row[slot.key]);
+    objects.set(key, body);
+    await pool.query("UPDATE product_image_objects SET state='RETIRED' WHERE storage_key=$1", [row[slot.key]]);
+    await pool.query(`INSERT INTO product_image_objects(storage_key,image_id,product_id,role,sha256,byte_size,state,public_url,published_at)
+      VALUES($1,$2,$3,$4,$5,$6,'CURRENT',$7,NOW())`, [key, row.id, productId, slot.role, hash, body.length, managedImageUrl(row.id, slot.role, hash)]);
+    await pool.query(`UPDATE product_images SET ${slot.key}=$2 WHERE id=$1`, [row.id, key]);
+  }
+  await pool.query("UPDATE product_images SET storage_key=processed_storage_key_1600,image_branding_mode='FULL_BRANDED' WHERE id=$1", [row.id]);
+  row = await current();
+}
 function observedDatabase(writes, intercept = null) {
   const query = async (session, sql, parameters) => {
     if (/^\s*(UPDATE|INSERT|DELETE|BEGIN|COMMIT)/i.test(sql)) writes.push(sql);
@@ -190,6 +214,7 @@ test('source or precomputed output mutations are rejected before publication wri
 });
 
 test('publication transaction failure retains old images and recipe; retry reuses accounted staged objects', async () => {
+  await historicalBrandedFixture();
   const prepared = await prepare(); const before = await current();
   const db = observedDatabase([], sql => { if (/UPDATE products/.test(sql)) throw new Error('synthetic touch failure'); });
   await assert.rejects(apply(prepared, { db }), /synthetic touch failure/);
@@ -244,6 +269,7 @@ test('lost successful COMMIT acknowledgement is reconciled without backup, PUT o
 });
 
 test('a concurrent framing edit during staged uploads wins the final whole-row CAS', async () => {
+  await historicalBrandedFixture();
   const prepared = await prepare(); const before = await current(); const upload = storage.uploadWebp;
   const frame = bindDisplayFraming({ ...originalDisplayFraming(), mode: 'MANUAL',
     crop: { left: .1, top: .1, width: .7, height: .7 } }, row);

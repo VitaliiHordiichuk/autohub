@@ -29,6 +29,7 @@ import {
   isSmartProductImageProcessingEnabled,
   processProductImage,
   processMerchantProductImage,
+  productImageBrandingOverlay,
   resolveImageBrandingMode,
   resolveImageProcessingMode,
 } from "./ProductImageProcessor.js";
@@ -274,7 +275,7 @@ test("classifies image quality at the exact configured boundaries", () => {
   assert.equal(classifyImageQuality(1000, 2000), "GOOD");
 });
 
-test("supports clean, stamp-only and less dense full branding modes", async () => {
+test("normalizes clean and stale branded requests to identical clean product photos", async () => {
   const input = await objectFixture({
     width: 1400, height: 1000,
     objectLeft: 300, objectTop: 350, objectWidth: 800, objectHeight: 300,
@@ -302,16 +303,16 @@ test("supports clean, stamp-only and less dense full branding modes", async () =
 
   assert.equal(clean.metadata.brandingMode, "CLEAN");
   assert.deepEqual(clean.metadata.brandingLayers, []);
-  assert.equal(stampOnly.metadata.brandingMode, "STAMP_ONLY");
-  assert.deepEqual(stampOnly.metadata.brandingLayers, ["STAMP"]);
-  assert.equal(fullBranded.metadata.brandingMode, "FULL_BRANDED");
-  assert.deepEqual(fullBranded.metadata.brandingLayers, ["REPEATING_WATERMARK", "STAMP"]);
-  assert.equal(clean.variants[PROCESSED_IMAGE_SIZE].equals(stampOnly.variants[PROCESSED_IMAGE_SIZE]), false);
-  assert.equal(stampOnly.variants[PROCESSED_IMAGE_SIZE].equals(fullBranded.variants[PROCESSED_IMAGE_SIZE]), false);
+  assert.equal(stampOnly.metadata.brandingMode, "CLEAN");
+  assert.deepEqual(stampOnly.metadata.brandingLayers, []);
+  assert.equal(fullBranded.metadata.brandingMode, "CLEAN");
+  assert.deepEqual(fullBranded.metadata.brandingLayers, []);
+  assert.equal(clean.variants[PROCESSED_IMAGE_SIZE].equals(stampOnly.variants[PROCESSED_IMAGE_SIZE]), true);
+  assert.equal(stampOnly.variants[PROCESSED_IMAGE_SIZE].equals(fullBranded.variants[PROCESSED_IMAGE_SIZE]), true);
   assert.equal(clean.merchant.variant.equals(clean.variants[PROCESSED_IMAGE_SIZE]), true);
   assert.equal(clean.merchant.variant.equals(stampOnly.merchant.variant), true);
   assert.equal(clean.merchant.variant.equals(fullBranded.merchant.variant), true);
-  assert.equal(fullBranded.merchant.variant.equals(fullBranded.variants[PROCESSED_IMAGE_SIZE]), false);
+  assert.equal(fullBranded.merchant.variant.equals(fullBranded.variants[PROCESSED_IMAGE_SIZE]), true);
 
   const merchantCorner = await sharp(fullBranded.merchant.variant)
     .extract({ left: 0, top: 0, width: 80, height: 80 })
@@ -332,21 +333,36 @@ test("supports clean, stamp-only and less dense full branding modes", async () =
   assert.ok(FULL_BRANDED_PATTERN.opacity < 0.45);
 });
 
-test("uses FULL_BRANDED by default and accepts an env or explicit override", () => {
-  assert.equal(DEFAULT_IMAGE_BRANDING_MODE, IMAGE_BRANDING_MODE.FULL_BRANDED);
-  assert.equal(resolveImageBrandingMode(undefined, {}), IMAGE_BRANDING_MODE.FULL_BRANDED);
+test("uses CLEAN by default and normalizes legacy environment or explicit branding values", () => {
+  assert.equal(DEFAULT_IMAGE_BRANDING_MODE, IMAGE_BRANDING_MODE.CLEAN);
+  assert.equal(resolveImageBrandingMode(undefined, {}), IMAGE_BRANDING_MODE.CLEAN);
   assert.equal(
     resolveImageBrandingMode(undefined, { PRODUCT_IMAGE_BRANDING_MODE: "stamp_only" }),
-    IMAGE_BRANDING_MODE.STAMP_ONLY,
+    IMAGE_BRANDING_MODE.CLEAN,
   );
   assert.equal(
     resolveImageBrandingMode("clean", { PRODUCT_IMAGE_BRANDING_MODE: "FULL_BRANDED" }),
     IMAGE_BRANDING_MODE.CLEAN,
   );
+  assert.equal(resolveImageBrandingMode("FULL_BRANDED", {}), IMAGE_BRANDING_MODE.CLEAN);
+  assert.equal(resolveImageBrandingMode("STAMP_ONLY", {}), IMAGE_BRANDING_MODE.CLEAN);
   assert.throws(
     () => resolveImageBrandingMode("UNKNOWN", {}),
     /Некорректный режим брендирования/,
   );
+});
+
+test("legacy overlay masks remain available for analyzing existing branded images only", async () => {
+  const [clean,stamp,full]=await Promise.all([
+    productImageBrandingOverlay('CLEAN',64),
+    productImageBrandingOverlay('STAMP_ONLY',64),
+    productImageBrandingOverlay('FULL_BRANDED',64),
+  ]);
+  const alpha=body=>Array.from(body).filter((_value,index)=>index%4===3);
+  assert.ok(alpha(clean).every(value=>value===0));
+  assert.ok(alpha(stamp).some(value=>value>0));
+  assert.ok(alpha(full).some(value=>value>0));
+  assert.ok(!stamp.equals(full));
 });
 
 test("SMART SAFE uses one predictable scale and preserves multiple separated objects", async () => {
@@ -379,15 +395,15 @@ test("SMART SAFE uses one predictable scale and preserves multiple separated obj
   assert.equal(result.metadata.detectionMethod, "UNIFORM_BORDER");
   assert.equal(result.metadata.detectionConfidence, "HIGH");
   assert.equal(result.metadata.reviewStatus, IMAGE_REVIEW_STATUS.APPROVED);
-  assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.FULL_BRANDED);
-  assert.deepEqual(result.metadata.brandingLayers, ["REPEATING_WATERMARK", "STAMP"]);
+  assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.CLEAN);
+  assert.deepEqual(result.metadata.brandingLayers, []);
   assert.ok(result.metadata.detectedBounds.left <= 380);
   assert.ok(result.metadata.detectedBounds.top <= 260);
   assert.ok(result.metadata.detectedBounds.left + result.metadata.detectedBounds.width >= 1505);
   assert.ok(result.metadata.detectedBounds.top + result.metadata.detectedBounds.height >= 1210);
   assert.ok(Math.abs(result.metadata.fillRatio - SMART_FRAME_FILL_RATIO) < 0.002);
   assert.ok(result.metadata.scale <= MAX_UPSCALE);
-  assert.equal(result.merchant.variant.equals(result.variants[PROCESSED_IMAGE_SIZE]), false);
+  assert.equal(result.merchant.variant.equals(result.variants[PROCESSED_IMAGE_SIZE]), true);
   assert.equal(result.merchant.metadata.brandingMode, IMAGE_BRANDING_MODE.CLEAN);
 });
 
@@ -451,7 +467,7 @@ test("SMART SAFE keeps light-on-white and black-on-dark parts inside conservativ
     assert.ok(bounds.top <= 430);
     assert.ok(bounds.left + bounds.width >= 1735);
     assert.ok(bounds.top + bounds.height >= 1160);
-    assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.FULL_BRANDED);
+    assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.CLEAN);
   }
 });
 
@@ -565,9 +581,9 @@ test("PRODUCT MAX enlarges low-resolution content to the visual target without h
   assert.ok(Math.abs(result.metadata.contentFillRatio - PRODUCT_MAX_TARGET_FILL_RATIO) < 0.015);
   assert.equal(result.metadata.retainedContentRatio, 1);
   assert.equal(result.metadata.detectionMethod, "AUTO_CONTENT_BOUNDS");
-  assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.FULL_BRANDED);
+  assert.equal(result.metadata.brandingMode, IMAGE_BRANDING_MODE.CLEAN);
   assert.equal(result.merchant.metadata.brandingMode, IMAGE_BRANDING_MODE.CLEAN);
-  assert.equal(result.merchant.variant.equals(result.variants[PROCESSED_IMAGE_SIZE]), false);
+  assert.equal(result.merchant.variant.equals(result.variants[PROCESSED_IMAGE_SIZE]), true);
 });
 
 test("PRODUCT MAX keeps separated fasteners inside the automatic content bounds", async () => {
