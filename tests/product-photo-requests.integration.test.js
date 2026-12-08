@@ -21,7 +21,12 @@ before(async()=>{
  CREATE TABLE users(id SERIAL PRIMARY KEY,is_active BOOLEAN DEFAULT TRUE);
  CREATE TABLE employee_profiles(user_id INTEGER PRIMARY KEY,staff_role TEXT,access_enabled BOOLEAN DEFAULT TRUE,telegram_allowed BOOLEAN DEFAULT TRUE,removed_at TIMESTAMPTZ);
  CREATE TABLE makatron_staff_links(user_id INTEGER PRIMARY KEY,telegram_chat_id BIGINT,telegram_user_id BIGINT,notifications_enabled BOOLEAN DEFAULT TRUE);
- CREATE TABLE products(id SERIAL PRIMARY KEY,article TEXT,name TEXT,article_normalized TEXT,is_active BOOLEAN DEFAULT TRUE);
+ CREATE TABLE products(id SERIAL PRIMARY KEY,article TEXT,name TEXT,article_normalized TEXT,is_active BOOLEAN DEFAULT TRUE,return_policy_override TEXT);
+ CREATE TABLE suppliers(id SERIAL PRIMARY KEY,name TEXT,type TEXT,is_active BOOLEAN DEFAULT TRUE,warehouse_priority_enabled BOOLEAN DEFAULT FALSE);
+ CREATE TABLE warehouses(id SERIAL PRIMARY KEY,name TEXT,city TEXT,type TEXT,priority INTEGER,is_active BOOLEAN DEFAULT TRUE,supplier_id INTEGER,return_policy_override TEXT);
+ CREATE TABLE product_offers(id SERIAL PRIMARY KEY,product_id INTEGER,warehouse_id INTEGER,supplier_id INTEGER,quantity NUMERIC,purchase_price NUMERIC,retail_price NUMERIC,manual_retail_price NUMERIC,minimum_sale_price NUMERIC,price_mode TEXT DEFAULT 'AUTO',delivery_days INTEGER DEFAULT 0,source_type TEXT DEFAULT 'OWN_STOCK',is_available BOOLEAN DEFAULT TRUE,is_hidden BOOLEAN DEFAULT FALSE,return_policy_override TEXT);
+ CREATE TABLE stock_reservations(id SERIAL PRIMARY KEY,product_offer_id INTEGER,quantity NUMERIC,status TEXT,order_id INTEGER,reserved_until TIMESTAMPTZ,cart_id INTEGER,checkout_session_id INTEGER);
+ CREATE TABLE checkout_sessions(id SERIAL PRIMARY KEY,status TEXT,expires_at TIMESTAMPTZ,user_id INTEGER);
  CREATE TABLE product_translations(product_id INTEGER,provider TEXT,name TEXT);
  CREATE TABLE product_images(id SERIAL PRIMARY KEY,product_id INTEGER,url TEXT);
  CREATE TABLE user_notifications(id BIGSERIAL PRIMARY KEY,user_id INTEGER,event_key VARCHAR(160),type VARCHAR(50),order_id INTEGER,payload JSONB,read_at TIMESTAMP,created_at TIMESTAMP DEFAULT NOW(),UNIQUE(user_id,event_key));
@@ -40,7 +45,7 @@ before(async()=>{
  const routers=createPhotoRequestRouters({handlers}),app=express();app.use(express.json());app.use('/api/photo-requests',routers.publicRouter);app.use('/api/manager/photo-requests',routers.managerRouter);
  server=app.listen(0,'127.0.0.1');await once(server,'listening');base=`http://127.0.0.1:${server.address().port}`;
 });
-beforeEach(async()=>{await db.query('TRUNCATE product_photo_requests,user_notifications RESTART IDENTITY');await db.query('UPDATE employee_profiles SET access_enabled=TRUE,telegram_allowed=TRUE;UPDATE makatron_staff_links SET notifications_enabled=TRUE');});
+beforeEach(async()=>{await db.query('TRUNCATE product_photo_requests,user_notifications,stock_reservations,product_offers,warehouses,suppliers RESTART IDENTITY');await db.query("INSERT INTO suppliers(id,name,type)VALUES(1,'Own','OWN'),(2,'Partner','PARTNER');INSERT INTO warehouses(id,name,city,type,supplier_id)VALUES(1,'Own','City','OWN',1),(2,'Partner','City','SUPPLIER',2);INSERT INTO product_offers(product_id,warehouse_id,quantity,retail_price)VALUES(1,1,2,100),(2,1,1,100);UPDATE employee_profiles SET access_enabled=TRUE,telegram_allowed=TRUE;UPDATE makatron_staff_links SET notifications_enabled=TRUE");});
 after(async()=>{if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}if(enabled)await db.query('DROP SCHEMA IF EXISTS product_photo_request_test CASCADE');await db.end();});
 
 test('persists a guest request and two private staff notices atomically without touching image records',async()=>{
@@ -61,6 +66,25 @@ test('rejects existing photos, missing products and submissions beyond the phone
  await assert.rejects(create({article:'REAL'}),e=>e.code==='PHOTO_ALREADY_AVAILABLE');await assert.rejects(create({article:'MISSING'}),e=>e.code==='PRODUCT_NOT_FOUND');
  await create();await db.query("INSERT INTO product_photo_requests(product_id,article,product_name,contact_phone,messenger,ip_key,status) SELECT product_id,article,product_name,contact_phone,messenger,ip_key,'CLOSED' FROM product_photo_requests CROSS JOIN generate_series(1,2)");
  await assert.rejects(create({article:'A4513230340'}),e=>e.code==='PHOTO_REQUEST_RATE_LIMIT');
+});
+test('rejects absent, hidden, inactive, fully reserved and supplier-only stock without creating requests or notices',async()=>{
+ for(const change of [
+  'UPDATE product_offers SET quantity=0 WHERE product_id=1',
+  'UPDATE product_offers SET is_hidden=TRUE WHERE product_id=1',
+  'UPDATE product_offers SET is_available=FALSE WHERE product_id=1',
+  'UPDATE warehouses SET is_active=FALSE WHERE id=1',
+  'UPDATE suppliers SET is_active=FALSE WHERE id=1',
+  'UPDATE product_offers SET warehouse_id=2 WHERE product_id=1',
+  "INSERT INTO stock_reservations(product_offer_id,quantity,status)VALUES(1,2,'ORDER_PENDING')",
+ ]){
+  await db.query(change);await assert.rejects(create(),e=>e.code==='PHOTO_NOT_IN_STOCK'&&e.statusCode===409);
+  assert.equal((await db.query('SELECT COUNT(*)::int AS n FROM product_photo_requests')).rows[0].n,0);assert.equal((await db.query('SELECT COUNT(*)::int AS n FROM user_notifications')).rows[0].n,0);
+  await db.query('UPDATE product_offers SET quantity=2,is_hidden=FALSE,is_available=TRUE,warehouse_id=1 WHERE product_id=1;UPDATE warehouses SET is_active=TRUE;UPDATE suppliers SET is_active=TRUE;TRUNCATE stock_reservations');
+ }
+ await db.query('UPDATE product_offers SET quantity=0 WHERE product_id=1');
+ const rejected=await fetch(base+'/api/photo-requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'PHOTO_NOT_IN_STOCK');
+ await db.query('UPDATE product_offers SET quantity=2 WHERE product_id=1');
+ const saved=await create();assert.ok(saved.id,'back in own stock allows a request again');
 });
 test('delivers to the explicitly paired admin and manager and retries a failed send durably',async()=>{
  await create();const claim=()=>claimPhotoTelegramDelivery(db),load=d=>loadPhotoTelegramDelivery(d,db),finish=(d,o)=>finishPhotoTelegramDelivery(d,o,db);
