@@ -4,8 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { pool } from '../config/db.js';
 import { IMAGE_SLOTS, managedImageUrl, sha256, stableSiteImageUrl } from './ProductImageLifecycle.js';
-import { bindDisplayFraming, currentDisplayFraming, originalDisplayFraming } from './ProductImageFraming.js';
-import { productImageBrandingOverlay } from './ProductImageProcessor.js';
+import { analyzeDisplayFraming, bindDisplayFraming, currentDisplayFraming, originalDisplayFraming } from './ProductImageFraming.js';
+import { productImageBrandingOverlay, processMerchantProductImage } from './ProductImageProcessor.js';
 import { prepareCleanProductPhoto, applyCleanProductPhoto } from './CleanProductPhotoBatch.js';
 
 const enabled = process.env.NODE_ENV === 'test' && /_test$/.test(process.env.DB_NAME || '')
@@ -106,6 +106,41 @@ function observedDb(observe) {
   };
 }
 
+async function historicalCanvas({ rectangular = false, originalDisplay = false, mode = 'LEGACY' } = {}) {
+  const config = mode === 'PRODUCT_FOCUS' ? row.image_processing_config : {};
+  const merchant = (await processMerchantProductImage(original, { processingMode: mode, ...config })).variant;
+  objects.set(row.merchant_storage_key_1500, merchant);
+  await pool.query('UPDATE product_image_objects SET sha256=$2,byte_size=$3 WHERE storage_key=$1',
+    [row.merchant_storage_key_1500, sha256(merchant), merchant.length]);
+  let master;
+  if (rectangular) master = await sharp(original).resize({ width: 1600, height: 1600, fit: 'inside' }).png().toBuffer();
+  else {
+    // Before the current 85% fill policy, the same source occupied ~94%.
+    const larger = await sharp(original).resize({ width: 1402, height: 1402, fit: 'inside' }).png().toBuffer();
+    const size = await sharp(larger).metadata();
+    master = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: '#fff' } })
+      .composite([{ input: larger, left: Math.floor((1500 - size.width) / 2), top: Math.floor((1500 - size.height) / 2) }]).png().toBuffer();
+  }
+  const meta = await sharp(master).metadata(), raw = await productImageBrandingOverlay('FULL_BRANDED', 1500);
+  const overlay = await sharp(raw, { raw: { width: 1500, height: 1500, channels: 4 } }).resize(meta.width, meta.height).png().toBuffer();
+  master = await sharp(master).composite([{ input: overlay }]).png().toBuffer();
+  for (const slot of IMAGE_SLOTS.filter(item => item.role.startsWith('site-'))) {
+    const edge = rectangular && slot.size === 1500 ? 1600 : slot.size;
+    const body = await sharp(master).resize({ width: edge, height: edge, fit: rectangular ? 'inside' : 'fill' }).webp({ quality: 89 }).toBuffer();
+    objects.set(row[slot.key], body);
+    await pool.query('UPDATE product_image_objects SET sha256=$2,byte_size=$3 WHERE storage_key=$1', [row[slot.key], sha256(body), body.length]);
+  }
+  await pool.query(`UPDATE product_images SET image_processing_mode=$2,image_processing_config=$3::jsonb,
+    processed_width=$4,processed_height=$5,original_width=900,original_height=700 WHERE id=$1`,
+  [row.id, mode, JSON.stringify(config), meta.width, meta.height]);
+  if (originalDisplay) await pool.query("UPDATE product_images SET display_mode='ORIGINAL',url=original_url,storage_key=original_storage_key WHERE id=$1", [row.id]);
+  row = await current();
+  if (originalDisplay) await pool.query('UPDATE product_images SET image_display_frame=$2::jsonb WHERE id=$1',
+    [row.id, JSON.stringify(bindDisplayFraming({ ...row.image_display_frame, imageWidth: 900, imageHeight: 700 }, row))]);
+  row = await current();
+  return merchant;
+}
+
 test('preparation is read-only, checks historical alignment and retains every source and URL', async () => {
   const previousKey = row.processed_storage_key_1600;
   const realFormatKey = `products/${productId}/processed/a1673340300-photo-695-19db073d-d73e-42f3-9861-a65b35e841e0-1500.webp`;
@@ -173,6 +208,102 @@ test('ORIGINAL display remains exactly original while only derived slots are cle
   const after = await current();
   for (const field of ['display_mode', 'url', 'storage_key', 'original_url', 'original_storage_key', 'merchant_url_1500', 'merchant_storage_key_1500']) assert.equal(after[field], before[field], field);
   assert.deepEqual(objects.get(before.original_storage_key), original); assert.equal(currentDisplayFraming(after).stamp, null);
+});
+
+test('historical rectangular canvas needs exact original proof and publishes correct 1500 metadata with a fresh CLEAN frame', async () => {
+  const merchant = await historicalCanvas({ rectangular: true }), before = await current();
+  assert.equal(before.processed_width, 1600); assert.notEqual(before.processed_height, 1600);
+  const prepared = await prepare();
+  assert.equal(prepared.status, 'READY'); assert.equal(prepared.alignment, 'EXACT_ORIGINAL_MERCHANT');
+  assert.equal(prepared.sourceProof.originalSha256, sha256(original)); assert.equal(prepared.sourceProof.merchantSha256, sha256(merchant));
+  assert.equal(prepared.displayFrame.mode, 'AUTO'); assert.equal(prepared.displayFrame.imageWidth, 1500);
+  assert.notDeepEqual(prepared.displayFrame.crop, before.image_display_frame.crop);
+  const applied = await apply(prepared), after = await current();
+  assert.equal(applied.status, 'APPLIED'); assert.deepEqual(urls(after), urls(before));
+  assert.equal(after.processed_width, 1500); assert.equal(after.processed_height, 1500);
+  assert.equal(after.original_width, before.original_width); assert.equal(after.original_height, before.original_height);
+  assert.deepEqual(currentDisplayFraming(after).crop, prepared.displayFrame.crop); assert.equal(currentDisplayFraming(after).stamp, null);
+  assert.deepEqual(objects.get(after.processed_storage_key_1600), merchant);
+  assert.equal((await apply(prepared)).status, 'UNCHANGED');
+});
+
+test('older square fill and manual processing recipe are accepted only through exact source reproduction', async () => {
+  await historicalCanvas({ mode: 'PRODUCT_FOCUS' });
+  const before = await current(), prepared = await prepare();
+  assert.equal(prepared.status, 'READY'); assert.equal(prepared.alignment, 'EXACT_ORIGINAL_MERCHANT');
+  assert.equal(prepared.sourceProof.processingMode, 'PRODUCT_FOCUS');
+  assert.equal((await apply(prepared)).status, 'APPLIED');
+  const after = await current();
+  assert.deepEqual(after.image_processing_config, before.image_processing_config); assert.equal(after.image_processing_mode, 'PRODUCT_FOCUS');
+  assert.deepEqual(currentDisplayFraming(after).crop, prepared.displayFrame.crop);
+});
+
+test('fresh CLEAN framing does not reuse a reviewed URL window from the older canvas', async () => {
+  const merchant = await historicalCanvas({ rectangular: true });
+  const previousArticle = (await pool.query('SELECT article FROM products WHERE id=$1', [productId])).rows[0].article;
+  try {
+    await pool.query("UPDATE products SET article='B66961520' WHERE id=$1", [productId]);
+    const previousKey = row.processed_storage_key_1600;
+    const key = `products/${productId}/processed/b66961520-photo-670-historical-1600.webp`, url = storage.publicUrl(key);
+    objects.set(key, objects.get(previousKey)); objects.delete(previousKey);
+    await pool.query('UPDATE product_image_objects SET storage_key=$2,public_url=$3 WHERE storage_key=$1', [previousKey, key, url]);
+    await pool.query('UPDATE product_images SET processed_storage_key_1600=$2,storage_key=$2,processed_url_1600=$3,url=$3 WHERE id=$1', [row.id, key, url]);
+    const prepared = await prepare();
+    assert.equal(prepared.status, 'READY'); assert.equal(prepared.alignment, 'EXACT_ORIGINAL_MERCHANT');
+    assert.deepEqual(prepared.displayFrame, await analyzeDisplayFraming(merchant, { processed: true, cleanSource: true, brandingMode: 'CLEAN' }));
+    assert.notEqual(prepared.displayFrame.reason, 'REVIEWED_SOURCE');
+  } finally { await pool.query('UPDATE products SET article=$2 WHERE id=$1', [productId, previousArticle]); }
+});
+
+test('historical fallback preserves ORIGINAL framing, visible source and all original dimensions', async () => {
+  await historicalCanvas({ rectangular: true, originalDisplay: true });
+  const before = await current(), prepared = await prepare();
+  assert.equal(prepared.status, 'READY'); assert.equal(prepared.alignment, 'EXACT_ORIGINAL_MERCHANT');
+  assert.equal(prepared.displayFrame, undefined);
+  assert.equal((await apply(prepared)).status, 'APPLIED');
+  const after = await current();
+  for (const field of ['url', 'storage_key', 'display_mode', 'original_width', 'original_height']) assert.equal(after[field], before[field]);
+  assert.deepEqual(after.image_display_frame.crop, before.image_display_frame.crop);
+  assert.equal(after.image_display_frame.imageWidth, before.image_display_frame.imageWidth);
+  assert.equal(after.image_display_frame.imageHeight, before.image_display_frame.imageHeight);
+  assert.equal(currentDisplayFraming(after).stamp, null);
+});
+
+test('a rectangular site does not authorize a wrong clean merchant, even with consistent ledger checksums', async () => {
+  await historicalCanvas({ rectangular: true });
+  const foreign = await sharp({ create: { width: 1500, height: 1500, channels: 3, background: '#b62918' } }).webp().toBuffer();
+  objects.set(row.merchant_storage_key_1500, foreign);
+  await pool.query('UPDATE product_image_objects SET sha256=$2,byte_size=$3 WHERE storage_key=$1', [row.merchant_storage_key_1500, sha256(foreign), foreign.length]);
+  const prepared = await prepare();
+  assert.equal(prepared.status, 'SKIPPED'); assert.equal(prepared.reason, 'CLEAN_CANVAS_NOT_ALIGNED');
+  assert.match(prepared.detail, /Immutable original does not reproduce/); assert.equal(replacements.length + uploads.length, 0);
+});
+
+test('historical partial replacement recovers COMMIT and frame proof, while a backup-time frame mutation is rejected', async () => {
+  await historicalCanvas({ rectangular: true });
+  const changed = await prepare();
+  await assert.rejects(apply(changed, { backup: async () => { changed.displayFrame.crop.left += .01; return 'backup'; } }), /changed during backup/);
+  const changedProof = await prepare();
+  await assert.rejects(apply(changedProof, { backup: async () => { changedProof.sourceProof.merchantSha256 = '0'.repeat(64); return 'backup'; } }), /original-to-merchant proof mismatch/);
+  assert.equal(replacements.length + uploads.length, 0);
+  const prepared = await prepare(), first = prepared.beforeObjects.find(object => object.role === 'site-1500');
+  await storage.replaceWebp(first.key, prepared.outputs[first.role], { ifMatch: first.etag });
+  const db = observedDb(async (sql, args, connection) => {
+    const value = await connection.query(sql, args); if (sql === 'COMMIT') throw new Error('lost historical COMMIT response'); return value;
+  });
+  const applied = await apply(prepared, { db });
+  assert.equal(applied.status, 'APPLIED'); assert.equal(applied.reason, 'COMMIT_RESPONSE_RECOVERED');
+  assert.deepEqual(currentDisplayFraming(await current()).crop, prepared.displayFrame.crop);
+  assert.equal((await apply(prepared)).status, 'UNCHANGED'); assert.equal(replacements.filter(key => key === first.key).length, 1);
+});
+
+test('six independent source reads overlap, while conditional replacements remain sequential', async () => {
+  const head = storage.head, replace = storage.replaceWebp;
+  let heads = 0, maxHeads = 0, puts = 0, maxPuts = 0;
+  storage.head = async (...args) => { heads++; maxHeads = Math.max(maxHeads, heads); await new Promise(resolve => setTimeout(resolve, 2)); try { return await head(...args); } finally { heads--; } };
+  storage.replaceWebp = async (...args) => { puts++; maxPuts = Math.max(maxPuts, puts); await new Promise(resolve => setTimeout(resolve, 2)); try { return await replace(...args); } finally { puts--; } };
+  const prepared = await prepare(); assert.equal(prepared.status, 'READY'); assert.equal(maxHeads, 6);
+  assert.equal((await apply(prepared)).status, 'APPLIED'); assert.equal(maxPuts, 1); assert.equal(maxHeads, 6);
 });
 
 test('misalignment, unsupported public URL and source corruption are rejected without writes', async () => {
