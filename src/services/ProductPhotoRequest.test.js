@@ -40,3 +40,34 @@ test('delivery retries failed transport, skips unauthorized staff, and uses the 
 test('the HTTP/test process cannot start the Telegram scheduler',()=>{
  let started=false;assert.equal(startPhotoTelegramScheduler({NODE_ENV:'test',BACKGROUND_JOBS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'test'},{schedule:()=>{started=true;}}),false);assert.equal(started,false);
 });
+test('the worker starts with default env, ticks immediately and periodically without overlapping or starting twice',async t=>{
+ const keys=['NODE_ENV','BACKGROUND_JOBS_ENABLED','TELEGRAM_BOT_TOKEN'];
+ const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+ let releaseFirst;
+ const firstPending=new Promise(resolve=>{releaseFirst=resolve;});
+ t.after(()=>{
+  releaseFirst();
+  for(const key of keys)if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];
+ });
+ Object.assign(process.env,{NODE_ENV:'production',BACKGROUND_JOBS_ENABLED:'true',TELEGRAM_BOT_TOKEN:'synthetic-test-value-not-a-credential'});
+ let calls=0,active=0,maxActive=0,scheduled=0,unrefs=0,callback;
+ const errors=[];
+ const dependencies={
+  process:async()=>{
+   const attempt=++calls;active++;maxActive=Math.max(maxActive,active);
+   try{if(attempt===1)await firstPending;return'EMPTY';}finally{active--;}
+  },
+  schedule:(tick,delay)=>{scheduled++;callback=tick;assert.equal(delay,15000);return{unref(){unrefs++;}};},
+  logger:{error:message=>errors.push(message)},
+ };
+ // Undefined is intentional: the actual worker omits env and must use process.env.
+ assert.equal(startPhotoTelegramScheduler(undefined,dependencies),true);
+ assert.equal(scheduled,1);assert.equal(unrefs,1);assert.equal(calls,1);
+ callback();callback();assert.equal(calls,1);assert.equal(active,1);
+ releaseFirst();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(active,0);
+ callback();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls,2);assert.equal(maxActive,1);assert.equal(active,0);
+ assert.equal(startPhotoTelegramScheduler(undefined,dependencies),false);
+ assert.equal(scheduled,1);assert.equal(calls,2);assert.deepEqual(errors,[]);
+});

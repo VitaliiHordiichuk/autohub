@@ -22,9 +22,9 @@ export async function processPhotoTelegramDelivery({claim=claimPhotoTelegramDeli
   }
 }
 let started=false;
-export function startPhotoTelegramScheduler(env=process.env,{process=processPhotoTelegramDelivery,schedule=setInterval,logger=console}={}){
+export function startPhotoTelegramScheduler(env=process.env,{process:processDelivery=processPhotoTelegramDelivery,schedule=setInterval,logger=console}={}){
   if(started||!areBackgroundJobsEnabled(env)||env.NODE_ENV==='test'||!String(env.TELEGRAM_BOT_TOKEN||'').trim())return false;
   started=true;let busy=false;
-  const tick=async()=>{if(busy)return;busy=true;try{for(let i=0;i<10;i++)if(await process()==='EMPTY')break;}catch{logger.error('Photo request delivery batch failed');}finally{busy=false;}};
+  const tick=async()=>{if(busy)return;busy=true;try{for(let i=0;i<10;i++)if(await processDelivery()==='EMPTY')break;}catch{logger.error('Photo request delivery batch failed');}finally{busy=false;}};
   const timer=schedule(()=>{void tick();},15000);timer.unref?.();void tick();return true;
 }
