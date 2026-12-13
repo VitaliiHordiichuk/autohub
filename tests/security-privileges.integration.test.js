@@ -104,6 +104,34 @@ securityTest('manager can still reset an ordinary customer and never receives th
   await assert.rejects(AuthService.verifySessionToken(session.token));
 });
 
+securityTest('concurrent first appointment cannot race the manager password-reset guard', async () => {
+  const manager = await account('MANAGER',false);
+  const customer = await account();
+  const before = await identity(customer);
+  const appointment = await pool.connect();
+  let outcome;
+  try {
+    await appointment.query('BEGIN');
+    await appointment.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[customer.id]);
+    outcome = PasswordResetService.resetCustomerByStaff({customerId:customer.customerId,actorUserId:manager.id,actorRole:'MANAGER',locale:'uk'}).then(value=>({value}),error=>({error}));
+    let waiting = false;
+    for (let i=0;i<100;i++) {
+      waiting = (await pool.query("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()) AS waiting")).rows[0].waiting;
+      if (waiting) break;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.equal(waiting,true,'Reset must reach the locked user before appointment commits');
+    await appointment.query("INSERT INTO employee_profiles(user_id,staff_role,staff_auth_version) VALUES($1,'MANAGER',1)",[customer.id]);
+    await appointment.query('COMMIT');
+  } finally {
+    await appointment.query('ROLLBACK');
+    appointment.release();
+  }
+  const result = await outcome;
+  assert.equal(result.error?.code,'STAFF_PASSWORD_RESET_FORBIDDEN');
+  assert.deepEqual(await identity(customer),before);
+});
+
 securityTest('existing administrator password recovery flow remains available', async () => {
   const admin = await account('ADMIN',false);
   const customer = await account();

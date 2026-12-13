@@ -347,16 +347,9 @@ export const PasswordResetService = {
             c.customer_number,
             u.id AS user_id,
             u.first_name,
-            u.email,
-            (r.name = 'ADMIN' OR EXISTS (
-              SELECT 1 FROM employee_profiles ep
-              WHERE ep.user_id = u.id AND ep.removed_at IS NULL
-            ) OR (r.name = 'MANAGER' AND NOT EXISTS (
-              SELECT 1 FROM employee_profiles ep WHERE ep.user_id = u.id
-            ))) AS has_staff_identity
+            u.email
           FROM customers c
           JOIN users u ON u.id = c.user_id
-          JOIN roles r ON r.id = u.role_id
           WHERE c.id = $1 AND c.is_active = TRUE AND u.is_active = TRUE
           FOR UPDATE OF c, u;
         `,
@@ -365,12 +358,25 @@ export const PasswordResetService = {
       customer = result.rows[0];
 
       if (!customer) throw createError("Клієнта не знайдено", 404);
-      if (role === "MANAGER" && customer.has_staff_identity) {
-        throw createError(
-          "Пароль співробітника може скинути лише адміністратор",
-          403,
-          "STAFF_PASSWORD_RESET_FORBIDDEN"
-        );
+      if (role === "MANAGER") {
+        // Read membership after acquiring the user lock. A concurrent first
+        // appointment also locks users; checking in the locking SELECT could
+        // otherwise use a snapshot from before the appointment committed.
+        const staffTarget = await client.query(`
+          SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id
+          WHERE u.id = $1 AND (r.name = 'ADMIN' OR EXISTS (
+            SELECT 1 FROM employee_profiles ep
+            WHERE ep.user_id = u.id AND ep.removed_at IS NULL
+          ) OR (r.name = 'MANAGER' AND NOT EXISTS (
+            SELECT 1 FROM employee_profiles ep WHERE ep.user_id = u.id
+          )))`, [customer.user_id]);
+        if (staffTarget.rows.length) {
+          throw createError(
+            "Пароль співробітника може скинути лише адміністратор",
+            403,
+            "STAFF_PASSWORD_RESET_FORBIDDEN"
+          );
+        }
       }
 
       await client.query(
