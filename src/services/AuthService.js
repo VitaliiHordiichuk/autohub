@@ -715,8 +715,10 @@ export const AuthService = {
     }
 
     const hasCustomerProfile = Boolean(user.customer_id && user.customer_is_active);
-    const staffSessionCurrent = Number(user.staff_auth_version || 0) ===
-      Number(payload.staffAuthVersion || 0);
+    // A customer token must never gain staff privileges after a role grant,
+    // including legacy profiles whose first staff version was zero.
+    const staffSessionCurrent = payload.role === user.staff_role &&
+      Number(user.staff_auth_version || 0) === Number(payload.staffAuthVersion || 0);
     const role = user.staff_access_enabled && !user.employee_removed_at && staffSessionCurrent
       ? user.staff_role
       : (hasCustomerProfile || user.base_role_name === "CLIENT" ? "CLIENT" : "NO_ACCESS");

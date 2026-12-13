@@ -107,8 +107,8 @@ export const EmployeeAdminService = {
         throw new Error("Користувач уже є співробітником");
       }
       await db.query(`
-        INSERT INTO employee_profiles(user_id,staff_role,access_enabled,created_by)
-        VALUES($1,'MANAGER',TRUE,$2)
+        INSERT INTO employee_profiles(user_id,staff_role,access_enabled,created_by,staff_auth_version)
+        VALUES($1,'MANAGER',TRUE,$2,1)
         ON CONFLICT(user_id) DO UPDATE SET removed_at=NULL,removed_by=NULL,
           access_enabled=TRUE,telegram_allowed=FALSE,order_notifications_enabled=FALSE,
           staff_auth_version=employee_profiles.staff_auth_version+1,
