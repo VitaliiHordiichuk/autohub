@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "runtime:check": "node ops/check-runtime.mjs",
-    "test:runtime": "node --test tests/runtime-config.test.mjs src/services/EmailImportScheduler.test.js src/services/DataRetentionScheduler.test.js && node scripts/test/run-primary-image-tests.mjs && node scripts/test/run-photo-request-tests.mjs && node --test src/services/ProductImageProcessor.test.js src/services/ProductImageService.test.js && node scripts/test/run-photo-management-tests.mjs && node --test tests/security-dependencies.test.js && node scripts/test/run-security-tests.mjs",
+    "test:runtime": "node --test tests/runtime-config.test.mjs src/services/EmailImportScheduler.test.js src/services/DataRetentionScheduler.test.js && node scripts/test/run-primary-image-tests.mjs && node scripts/test/run-photo-request-tests.mjs && node --test src/services/ProductImageProcessor.test.js src/services/ProductImageService.test.js && node scripts/test/run-photo-management-tests.mjs && node --test tests/security-dependencies.test.js && node scripts/test/run-security-tests.mjs && node scripts/test/run-import-rearrival-tests.mjs",
     "preview:catalog": "node scripts/start-readonly-catalog-preview.mjs",
     "test": "node scripts/test/run-isolated-tests.mjs",
     "test:isolated": "node scripts/test/run-isolated-tests.mjs",
@@ -25,7 +25,8 @@
     "customer-taxonomy:upgrade:phase3c-steering-pumps": "node scripts/upgrade-phase3c-steering-pumps.mjs",
     "customer-taxonomy:backfill:phase3f5-brakes": "node scripts/backfill-phase3f5-brakes.mjs",
     "customer-taxonomy:backfill:phase3f6-accessories": "node scripts/backfill-phase3f6-accessories.mjs",
-    "customer-taxonomy:backfill:windshields": "node scripts/backfill-customer-taxonomy-windshields.mjs"
+    "customer-taxonomy:backfill:windshields": "node scripts/backfill-customer-taxonomy-windshields.mjs",
+    "test:stock-import": "node scripts/test/run-import-rearrival-tests.mjs"
   },
   "keywords": [],
   "author": "",

@@ -1064,6 +1064,9 @@ async findOfferByProductAndWarehouse(
               COALESCE(quantity, 0) <> 0
               OR
               is_available IS DISTINCT FROM FALSE
+              -- A sold-out offer can still remember a positive imported stock.
+              -- Clear that baseline on absence so a later receipt is counted.
+              OR COALESCE(last_import_quantity, 0) <> 0
             )
 
             AND NOT (
