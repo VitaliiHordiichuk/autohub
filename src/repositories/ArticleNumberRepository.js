@@ -361,6 +361,18 @@ export const ArticleNumberRepository = {
     return result.rows;
   },
 
+  async findSearchProductsByBrandAndArticles({
+    brandId,
+    articles,
+    db = pool,
+  }) {
+    const result = await db.query(
+      searchProductSql("p.brand_id = $1 AND p.article_normalized = ANY($2::text[])"),
+      [brandId, articles],
+    );
+    return result.rows;
+  },
+
   async findSearchProductsByPrefixes({
     articlePrefixes,
     db = pool,

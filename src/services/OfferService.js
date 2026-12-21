@@ -356,7 +356,7 @@ function sourceKey(offer) {
 }
 
 
-function applyWarehousePriorities(
+export function applyWarehousePriorities(
   offers
 ) {
   const groups = new Map();

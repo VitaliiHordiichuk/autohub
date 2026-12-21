@@ -109,6 +109,7 @@ async function respondToArticle(
       article,requestedLocale,userId:req.auth?.userId??null,
       includeSourceDetails:["ADMIN","MANAGER"].includes(req.auth?.role),
       availabilityContext,
+      storefrontSearch: recordAnalytics,
     });
     const {searchResult,publicResult,productCard,familyCards,response}=result;
     if(recordAnalytics){
