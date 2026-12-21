@@ -186,3 +186,100 @@ test('a prefix hit that is a previous number is never passed off as the new prod
  assert.equal(result.response.previousNumberCards[0].product.article,s.old.article);
  assert.equal(result.response.rule,'PREVIOUS_NUMBER');
 });
+
+const priorityArticle = "A4653201502";
+function warehousePriorityScenario({
+  baseAvailable = true, sameSupplier = true, priorityEnabled = true, basePriority = 1,
+} = {}) {
+  const [base, suffix28, suffix64, suffix80] = ["", "28", "64", "80"].map((suffix, index) => ({
+    id: index + 1,
+    brand_id: 12,
+    manufacturer: "Mercedes-Benz",
+    article: priorityArticle + suffix,
+  }));
+  const products = [base, suffix28, suffix64, suffix80];
+  const offer = (product, priority, supplierId = 7, available = true) => ({
+    id: product.id + 100,
+    productId: product.id,
+    sourceType: "OWN_STOCK",
+    quantity: available ? 1 : 0,
+    isAvailable: available,
+    retailPrice: 500 - product.id * 100,
+    warehousePriorityEnabled: priorityEnabled,
+    warehouse: { id: priority, priority },
+    supplier: { id: supplierId },
+  });
+  const offers = new Map([
+    [base.id, offer(base, basePriority, 7, baseAvailable)],
+    [suffix28.id, offer(suffix28, 2, sameSupplier ? 7 : 8)],
+    [suffix64.id, offer(suffix64, 3)],
+    [suffix80.id, offer(suffix80, 3)],
+  ]);
+  const card = (product) => ({ product, offers: [offers.get(product.id)] });
+  const lookups = [];
+  const deps = {
+    search: async article => {
+      const exactProduct = products.find(product => product.article === article);
+      return {
+        found: true, query: article, normalized: article, rule: "MERCEDES",
+        numberResolution: "DIRECT", exactProduct, replacementPath: [],
+        family: exactProduct === suffix28 ? [suffix28] : products,
+      };
+    },
+    pricing: async () => ({ priceGroupName: "Guest" }),
+    buildCard: async product => ({ ...card(product), analogs: [card(suffix28)], replacements: [] }),
+    buildFamily: async ({ family, exactProductId }) => family
+      .filter(product => product.id !== exactProductId)
+      .map(card),
+    findEquivalents: async ({ brandId, articles }) => {
+      lookups.push({ brandId, articles });
+      return products.filter(product => articles.includes(product.article));
+    },
+    present: async payload => ({ ...payload, locale: "uk" }),
+    specialOrderEnabled: false,
+  };
+  return { deps, lookups, base, suffix28 };
+}
+
+test("storefront keeps only the highest-priority available warehouse for equivalent articles", async () => {
+  const { deps } = warehousePriorityScenario();
+  const input = { article: priorityArticle };
+  const { response } = await readWebsiteArticleSearch({ ...input, storefrontSearch: true }, deps);
+  assert.deepEqual(response.productCard.offers.map(offer => offer.id), [101]);
+  assert.deepEqual(response.family.map(card => card.offers.map(offer => offer.id)), [[], [], [104]]);
+  assert.deepEqual(response.productCard.analogs[0].offers, [], "analog paths cannot show suppressed offers");
+
+  const untouched = await readWebsiteArticleSearch(input, deps);
+  assert.deepEqual(untouched.response.family.map(card => card.offers.map(offer => offer.id)), [[102], [103], [104]]);
+});
+
+test("storefront can find the prioritized base when the lower-priority suffix is requested", async () => {
+  const { deps, lookups, base, suffix28 } = warehousePriorityScenario();
+  const input = { article: suffix28.article };
+  const result = await readWebsiteArticleSearch({ ...input, storefrontSearch: true }, deps);
+  assert.deepEqual(lookups, [{ brandId: base.brand_id, articles: [base.article, base.article + "64"] }]);
+  assert.deepEqual(result.response.productCard.offers, []);
+  assert.deepEqual(result.response.family.map(card => card.offers.map(offer => offer.id)), [[101], []]);
+
+  const cardDetails = await readWebsiteArticleSearch(input, deps);
+  assert.equal(lookups.length, 1);
+  assert.deepEqual(cardDetails.response.productCard.offers.map(offer => offer.id), [102]);
+});
+
+test("a sold-out preferred warehouse yields to the next available priority", async () => {
+  const { deps } = warehousePriorityScenario({ baseAvailable: false });
+  const { response } = await readWebsiteArticleSearch({ article: priorityArticle, storefrontSearch: true }, deps);
+  assert.deepEqual(response.family.map(card => card.offers.map(offer => offer.id)), [[102], [], [104]]);
+});
+
+test("different suppliers, disabled priorities and missing ranks retain their own offers", async () => {
+  for (const [options, expected] of [
+    [{ sameSupplier: false }, [[102], [], [104]]],
+    [{ priorityEnabled: false }, [[102], [103], [104]]],
+    [{ basePriority: null }, [[102], [103], [104]]],
+  ]) {
+    const { deps } = warehousePriorityScenario(options);
+    const { response } = await readWebsiteArticleSearch({ article: priorityArticle, storefrontSearch: true }, deps);
+    assert.deepEqual(response.family.map(card => card.offers.map(offer => offer.id)), expected);
+  }
+});

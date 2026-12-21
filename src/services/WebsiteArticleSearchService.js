@@ -6,6 +6,7 @@ import { ArticleNumberRepository } from "../repositories/ArticleNumberRepository
 import { CustomerPricingService } from "./CustomerPricingService.js";
 import { readSpecialOrderPublicOffer, txtPublicSearchEnabled } from "./SpecialOrderPublicSearchService.js";
 import { findPreviousArticleProducts, buildPreviousArticleCards, availablePreviousArticleCards } from "./PreviousArticleNumberService.js";
+import { applyEquivalentArticleWarehousePriorities, missingEquivalentArticles } from "./EquivalentArticleWarehouseService.js";
 
 async function safeSpecialOrderLookup(lookup, args) {
   // Optional fallback failure must not break the normal catalog search.
@@ -23,6 +24,7 @@ async function safeSpecialOrderLookup(lookup, args) {
 export async function readWebsiteArticleSearch({
   article, requestedLocale="uk", userId=null,
   includeSourceDetails=false, availabilityContext=null,
+  storefrontSearch=false,
 }, deps={}) {
   const search=deps.search || (value=>SearchService.searchByArticle(value));
   const pricing=deps.pricing || (id=>CustomerPricingService.getContext(id));
@@ -94,15 +96,30 @@ export async function readWebsiteArticleSearch({
     Number(replacementSourceProduct.id)!==Number(searchResult.exactProduct?.id)
     ?await buildCard(replacementSourceProduct,pricingContext,availabilityContext):null;
   const previousCards=await buildPrevious(previousProducts,pricingContext,availabilityContext);
-  const familyCards=searchResult.family?.length>1
+  let family=searchResult.family || [];
+  if(storefrontSearch && searchResult.exactProduct && searchResult.numberResolution!=="PREFIX") {
+    const exact=searchResult.exactProduct;
+    const articles=missingEquivalentArticles(exact,family);
+    if(articles.length) {
+      const findEquivalents=deps.findEquivalents || (args=>ArticleNumberRepository.findSearchProductsByBrandAndArticles(args));
+      const missing=await findEquivalents({brandId:exact.brand_id,articles});
+      family=[...new Map([exact,...family,...missing].map(product=>[Number(product.id),product])).values()];
+    }
+  }
+  const familyCards=family.length>1
     ?await buildFamily({
-      family:searchResult.family,exactProductId:searchResult.exactProduct?.id??null,
+      family,exactProductId:searchResult.exactProduct?.id??null,
       requireEnabledSupplierRule:searchResult.rule==="MERCEDES"&&
         searchResult.numberResolution!=="PREFIX",
       pricingContext,availabilityContext,
     }):[];
-  const publicResult=await present({requestedLocale,family:familyCards,
-    productCard,replacementSourceCard,previousNumberCards:previousCards,includeSourceDetails});
+  const cards={family:familyCards,productCard,replacementSourceCard,previousNumberCards:previousCards};
+  const visible=storefrontSearch
+    ?applyEquivalentArticleWarehousePriorities({
+      ...cards, previousNumberCards:availablePreviousArticleCards(previousCards),
+    })
+    :cards;
+  const publicResult=await present({requestedLocale,...visible,includeSourceDetails});
   const previousNumberCards=availablePreviousArticleCards(publicResult.previousNumberCards);
   if(!searchResult.found && !previousNumberCards.length) return missingResponse(pricingContext);
   if(!searchResult.found) searchResult={...searchResult,
@@ -110,7 +127,7 @@ export async function readWebsiteArticleSearch({
     searchedArticle:searchResult.normalized||article,rule:"PREVIOUS_NUMBER",
     exactProduct:null,family:[],replacementPath:[],
   };
-  // Do not hide real stocked/reserved/partner offers or replacements.
+  // TXT is a fallback only after checking the visible catalogue stock.
   const visibleCards=[publicResult.productCard,publicResult.replacementSourceCard,
     ...(publicResult.family||[]),...previousNumberCards];
   const anyExistingOffer=visibleCards.some(card=>

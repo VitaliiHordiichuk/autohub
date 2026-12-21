@@ -83,7 +83,7 @@ export async function searchSuggestions(req, res) {
 async function respondToArticle(
   req,
   res,
-  { recordAnalytics = true } = {}
+  { recordAnalytics = true, storefrontSearch = recordAnalytics } = {}
 ) {
   try {
     res.set("Cache-Control", "private, no-store");
@@ -109,6 +109,7 @@ async function respondToArticle(
       article,requestedLocale,userId:req.auth?.userId??null,
       includeSourceDetails:["ADMIN","MANAGER"].includes(req.auth?.role),
       availabilityContext,
+      storefrontSearch,
     });
     const {searchResult,publicResult,productCard,familyCards,response}=result;
     if(recordAnalytics){
@@ -141,7 +142,10 @@ async function respondToArticle(
 
 // Product rendering and price refreshes must never create search events.
 export function productDetails(req, res) {
-  return respondToArticle(req, res, { recordAnalytics: false });
+  return respondToArticle(req, res, {
+    recordAnalytics: false,
+    storefrontSearch: req.query.view === "search",
+  });
 }
 
 export function searchByArticle(req, res) {
