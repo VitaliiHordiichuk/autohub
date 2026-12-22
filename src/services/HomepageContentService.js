@@ -780,6 +780,8 @@ export const HomepageContentService = {
         offer: offer ? {
           id: offer.id,
           price: offer.retailPrice,
+          sourceType: offer.sourceType,
+          warehouseCity: offer.sourceType === "OWN_STOCK" ? offer.warehouseCity ?? null : null,
           isAvailable: offer.isAvailable,
           availabilityStatus: offer.availabilityStatus,
           reservationExpiresAt: offer.reservationExpiresAt,
