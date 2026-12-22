@@ -1,11 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { CustomerPricingService } from "./CustomerPricingService.js";
+import { OfferService } from "./OfferService.js";
 import {
   HomepageContentService,
   annualDateIsWithin,
   selectHomepageBanner,
 } from "./HomepageContentService.js";
+
+test("homepage exposes the city of the selected own offer without revealing warehouse details", async t => {
+  const featureRows = [
+    { id: 1, product_id: 10, feature_type: "NEW", article: "B66961524", name: "Key ring", is_position_fixed: true },
+    { id: 2, product_id: 20, feature_type: "PROMOTION", article: "A6540909001", name: "Turbocharger", is_position_fixed: true },
+  ];
+  const offer = { isAvailable: true, warehouse: { id: 99, name: "Private warehouse" } };
+  t.mock.method(CustomerPricingService, "getContext", async () => ({}));
+  t.mock.method(OfferService, "getOffersByProductIds", async () => new Map([
+    [10, [
+      { ...offer, id: 41, retailPrice: 120, sourceType: "OWN_STOCK", warehouseCity: "Київ" },
+      { ...offer, id: 42, retailPrice: 100, sourceType: "OWN_STOCK", warehouseCity: "Харьков" },
+    ]],
+    [20, [{ ...offer, id: 43, retailPrice: 80, sourceType: "SUPPLIER", warehouseCity: "Private partner city" }]],
+  ]));
+  const db = {
+    async query(sql) {
+      if (sql.includes("FROM homepage_product_features f")) return { rows: featureRows };
+      if (sql.includes("INSERT INTO homepage_banner_daily_selections")) return { rows: [{ banner_id: null }] };
+      return { rows: [] };
+    },
+  };
+  const { features } = await HomepageContentService.getPublic({ locale: "ru", date: "2026-12-22" }, db);
+  assert.deepEqual(features.map(({ offer: item }) => [item.id, item.price, item.sourceType, item.warehouseCity]), [
+    [42, 100, "OWN_STOCK", "Харьков"],
+    [43, 80, "SUPPLIER", null],
+  ]);
+  assert.doesNotMatch(JSON.stringify(features), /Private/);
+});
 
 test("банер активного періоду має пріоритет над резервними", async () => {
   const scheduled = { id: 12, starts_on: "2026-08-24", ends_on: "2026-08-28" };
